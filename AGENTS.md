@@ -36,3 +36,11 @@ Retain qualifying friction even if it is later fixed or worked around; record th
 Before the final response, run one reporting pass. If candidates remain, run `npx --no-install next internal agent-feedback-instructions` once from the directory whose `package.json` declares `next` without piping or truncating its output. Follow its output or error guidance. If a network sandbox blocks it, retry with network access; if it still returns no output, continue normally.
 
 <!-- END:nextjs-agent-feedback -->
+
+## Bay53 Billing
+
+- Build an end-to-end billing prototype in the existing Next.js App Router. Use username/password demo auth and browser-local data during this phase. Demo credentials are `demo` and `bay53`.
+- Cover quotations, sales, invoices, purchases, sales returns, purchase returns, credit and debit notes, customer/supplier/product masters, and GST summaries. Preserve document numbers and bidirectional source references across conversions and returns.
+- Prioritize global reference search, keyboard access, quick create, quick convert, editable line items with live totals, and reusable master data. Use local shadcn/ui components and apply the Leon taste skill to navigation, visual hierarchy, and feedback.
+- Keep GST calculation and document rules in `lib/billing.ts`, and browser persistence in `lib/workspace.ts`. Use INR, explicit place of supply, and stored line and party snapshots so edits to master records preserve existing transactions.
+- In the next phase, replace the browser adapter with Supabase Auth and database persistence. Add organization-scoped row-level security, database-owned document numbering, and transactional document writes. Use TanStack React Query for query keys, reads, mutations, and invalidation. Validate GST rules and exports before using the application for filing.
