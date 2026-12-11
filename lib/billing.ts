@@ -1,0 +1,170 @@
+export const kinds = {
+  quote: { name: "Quotation", plural: "Quotations", prefix: "QT", tone: "blue" },
+  sale: { name: "Sale", plural: "Sales", prefix: "SAL", tone: "lime" },
+  invoice: { name: "Invoice", plural: "Invoices", prefix: "INV", tone: "lime" },
+  purchase: { name: "Purchase", plural: "Purchases", prefix: "PUR", tone: "sand" },
+  salesReturn: { name: "Sales return", plural: "Sales returns", prefix: "SR", tone: "rose" },
+  purchaseReturn: { name: "Purchase return", plural: "Purchase returns", prefix: "PR", tone: "rose" },
+  credit: { name: "Credit note", plural: "Credit notes", prefix: "CN", tone: "rose" },
+  debit: { name: "Debit note", plural: "Debit notes", prefix: "DN", tone: "sand" },
+} as const;
+
+export type Kind = keyof typeof kinds;
+export type Status = "Draft" | "Sent" | "Accepted" | "Unpaid" | "Paid" | "Completed" | "Recorded" | "Void";
+export type PartyRole = "customer" | "supplier";
+export type Party = { id: string; role: PartyRole; name: string; gstin: string; state: string; email: string; phone: string; address: string };
+export type Product = { id: string; name: string; sku: string; hsn: string; price: number; gst: number; unit: string };
+export type Line = { id: string; productId: string; name: string; hsn: string; unit: string; quantity: number; price: number; discount: number; gst: number; sourceLineId?: string };
+export type Company = { name: string; gstin: string; state: string; address: string };
+export type BillingDocument = {
+  id: string; number: string; kind: Kind; party: Party; company: Company; date: string; due: string;
+  status: Status; place: string; taxMode: "exclusive" | "inclusive"; lines: Line[];
+  reference: string; sourceId?: string; notes: string;
+};
+export type Workspace = { company: Company; parties: Party[]; products: Product[]; documents: BillingDocument[] };
+
+export const stateNames: Record<string, string> = {
+  "01": "Jammu and Kashmir", "02": "Himachal Pradesh", "03": "Punjab", "04": "Chandigarh",
+  "05": "Uttarakhand", "06": "Haryana", "07": "Delhi", "08": "Rajasthan", "09": "Uttar Pradesh",
+  "10": "Bihar", "11": "Sikkim", "12": "Arunachal Pradesh", "13": "Nagaland", "14": "Manipur",
+  "15": "Mizoram", "16": "Tripura", "17": "Meghalaya", "18": "Assam", "19": "West Bengal",
+  "20": "Jharkhand", "21": "Odisha", "22": "Chhattisgarh", "23": "Madhya Pradesh", "24": "Gujarat",
+  "26": "Dadra and Nagar Haveli and Daman and Diu", "27": "Maharashtra", "29": "Karnataka",
+  "30": "Goa", "31": "Lakshadweep", "32": "Kerala", "33": "Tamil Nadu", "34": "Puducherry",
+  "35": "Andaman and Nicobar Islands", "36": "Telangana", "37": "Andhra Pradesh", "38": "Ladakh",
+};
+
+const unionTerritories = new Set(["04", "26", "31", "35", "38"]);
+const currency = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2, minimumFractionDigits: 2 });
+const shortCurrency = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 });
+export const money = (value: number) => currency.format(value);
+export const wholeMoney = (value: number) => shortCurrency.format(value);
+
+export function dateKey(date = new Date()) {
+  return [date.getFullYear(), String(date.getMonth() + 1).padStart(2, "0"), String(date.getDate()).padStart(2, "0")].join("-");
+}
+
+export function shiftedDate(key: string, days: number) {
+  const date = new Date(key + "T12:00:00");
+  date.setDate(date.getDate() + days);
+  return dateKey(date);
+}
+
+export function dateLabel(key: string, options: Intl.DateTimeFormatOptions = { day: "numeric", month: "short", year: "numeric" }) {
+  return key ? new Intl.DateTimeFormat("en-IN", options).format(new Date(key + "T12:00:00")) : "—";
+}
+
+export function addMonths(key: string, offset: number) {
+  const date = new Date(key.slice(0, 7) + "-01T12:00:00");
+  date.setMonth(date.getMonth() + offset);
+  return dateKey(date).slice(0, 7);
+}
+
+export const allKinds = Object.keys(kinds) as Kind[];
+export const returnKinds: Kind[] = ["salesReturn", "purchaseReturn", "credit", "debit"];
+export const isInward = (kind: Kind) => kind === "purchase" || kind === "purchaseReturn";
+export const partyRole = (kind: Kind): PartyRole => isInward(kind) ? "supplier" : "customer";
+export const posted = (doc: BillingDocument) => doc.status !== "Draft" && doc.status !== "Void";
+export const statusOptions = (kind: Kind): Status[] => {
+  if (kind === "quote") return ["Draft", "Sent", "Accepted", "Void"];
+  if (kind === "invoice" || kind === "purchase") return ["Draft", "Unpaid", "Paid", "Void"];
+  if (kind === "sale") return ["Draft", "Completed", "Void"];
+  return ["Draft", "Recorded", "Void"];
+};
+export const initialStatus = (kind: Kind) => kind === "quote" ? "Draft" : statusOptions(kind)[1];
+
+export function lineFromProduct(product: Product, id: string = crypto.randomUUID()): Line {
+  return { id, productId: product.id, name: product.name, hsn: product.hsn, unit: product.unit, quantity: 1, price: product.price, discount: 0, gst: product.gst };
+}
+
+export function taxRegion(doc: Pick<BillingDocument, "kind" | "company" | "party" | "place">) {
+  return isInward(doc.kind) ? doc.party.state : doc.company.state;
+}
+
+export function lineTotals(line: Line, supplyState: string, place: string, taxMode: BillingDocument["taxMode"]) {
+  const discounted = Math.round(line.quantity * line.price * (1 - line.discount / 100) * 100 + 1e-7);
+  const taxable = taxMode === "inclusive" ? Math.round(discounted / (1 + line.gst / 100)) : discounted;
+  const tax = taxMode === "inclusive" ? discounted - taxable : Math.round(taxable * line.gst / 100);
+  const local = supplyState === place;
+  const central = local ? Math.ceil(tax / 2) : 0;
+  return {
+    taxable: taxable / 100, tax: tax / 100, cgst: central / 100,
+    sgst: local && !unionTerritories.has(place) ? (tax - central) / 100 : 0,
+    utgst: local && unionTerritories.has(place) ? (tax - central) / 100 : 0,
+    igst: local ? 0 : tax / 100, total: (taxable + tax) / 100,
+  };
+}
+
+export function totals(doc: Pick<BillingDocument, "lines" | "kind" | "company" | "party" | "place" | "taxMode">) {
+  return doc.lines.reduce((sum, line) => {
+    const amount = lineTotals(line, taxRegion(doc), doc.place, doc.taxMode);
+    return {
+      taxable: sum.taxable + amount.taxable, tax: sum.tax + amount.tax,
+      cgst: sum.cgst + amount.cgst, sgst: sum.sgst + amount.sgst, utgst: sum.utgst + amount.utgst,
+      igst: sum.igst + amount.igst, total: sum.total + amount.total,
+    };
+  }, { taxable: 0, tax: 0, cgst: 0, sgst: 0, utgst: 0, igst: 0, total: 0 });
+}
+
+export function nextNumber(kind: Kind, documents: BillingDocument[]) {
+  const max = documents.filter(doc => doc.kind === kind).reduce((last, doc) => Math.max(last, Number(doc.number.split("-").at(-1)) || 0), 1000);
+  return kinds[kind].prefix + "-" + String(max + 1);
+}
+
+export function relatedDocuments(doc: BillingDocument, documents: BillingDocument[]) {
+  return documents.filter(item => item.id === doc.sourceId || item.sourceId === doc.id);
+}
+
+export function convertedDocuments(doc: BillingDocument, documents: BillingDocument[]) {
+  return documents.filter(item => item.sourceId === doc.id && item.status !== "Void" && (item.kind === "invoice" || item.kind === "sale"));
+}
+
+export function suggestedActions(doc: BillingDocument, documents: BillingDocument[]): Kind[] {
+  if (doc.status === "Void") return [];
+  if (doc.kind === "quote") return convertedDocuments(doc, documents).length ? [] : ["invoice", "sale"];
+  if (!posted(doc)) return [];
+  if (doc.kind === "sale") {
+    if (convertedDocuments(doc, documents).length) return [];
+    const returns = documents.some(item => item.sourceId === doc.id && item.kind === "salesReturn" && item.status !== "Void");
+    return returns ? ["salesReturn"] : ["invoice", "salesReturn"];
+  }
+  if (doc.kind === "invoice") return ["salesReturn", "credit", "debit"];
+  if (doc.kind === "purchase") return ["purchaseReturn"];
+  return [];
+}
+
+export function remainingQuantity(source: BillingDocument, line: Line, documents: BillingDocument[], editingId?: string) {
+  const returned = documents.filter(item =>
+    item.sourceId === source.id && item.id !== editingId && item.status !== "Void" &&
+    (item.kind === "salesReturn" || item.kind === "purchaseReturn"),
+  ).flatMap(item => item.lines)
+    .filter(item => item.sourceLineId === line.id)
+    .reduce((sum, item) => sum + item.quantity, 0);
+  return Math.max(0, Math.round((line.quantity - returned) * 1000) / 1000);
+}
+
+export function billableDocuments(documents: BillingDocument[]) {
+  const invoicedSales = new Set(documents.filter(doc => doc.kind === "invoice" && doc.sourceId && posted(doc)).map(doc => doc.sourceId));
+  return documents.filter(doc => posted(doc) && doc.kind !== "quote" && !(doc.kind === "sale" && invoicedSales.has(doc.id)));
+}
+
+export const direction = (kind: Kind) => ["salesReturn", "purchaseReturn", "credit"].includes(kind) ? -1 : 1;
+export const matches = (query: string, ...values: string[]) => query.trim().toLowerCase().split(/\s+/).every(token => values.join(" ").toLowerCase().includes(token));
+
+export function documentMatches(doc: BillingDocument, query: string) {
+  return matches(query, doc.number, doc.reference, doc.party.name, doc.party.gstin, kinds[doc.kind].name, ...doc.lines.map(line => line.name));
+}
+
+export function downloadCsv(name: string, rows: (string | number)[][]) {
+  const csv = rows.map(row => row.map(value => {
+    let field = typeof value === "number" ? String(Math.round(value * 100) / 100) : value;
+    if (typeof value === "string" && /^[\s]*[=+\-@]/.test(field)) field = "'" + field;
+    return '"' + field.replaceAll('"', '""') + '"';
+  }).join(",")).join("\r\n");
+  const url = URL.createObjectURL(new Blob(["\uFEFF", csv], { type: "text/csv;charset=utf-8;" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
