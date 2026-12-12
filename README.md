@@ -22,6 +22,8 @@ Open [localhost:3000](http://localhost:3000). Sign in with username `demo` and p
 
 When you select a returning customer or supplier, the editor can suggest items and unit rates from recent bills. It shows the source reference, applies the current product GST, and lets you review the rate before saving. Purchases warn about a matching supplier reference in the same financial year and link to the existing bill. Unfinished work is saved on this device and can be reopened from **Resume drafts** in the overview, **Create new**, or workspace search.
 
+Transaction registers offer **Worklist** and **Table** views with the same search and filters. The Worklist groups bills by date and surfaces the next action, such as marking a bill paid or converting a quotation. Expand a row for line items, dates, links, and other actions. Bay53 remembers the chosen view in this browser.
+
 ## Prototype scope
 
 - The prototype stores sample and entered data in the current browser. Demo login uses fixed credentials. Copied reference links open records in the browser profile that contains them.

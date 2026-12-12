@@ -169,7 +169,11 @@ function WorkspaceShell() {
     setModal({ type: "master", request });
   }
 
-  function saveDocument(doc: BillingDocument, base?: string) {
+  function editDocument(doc: BillingDocument) {
+    setModal({ type: "editor", request: { kind: doc.kind, id: doc.id } });
+  }
+
+  function persistDocument(doc: BillingDocument, base?: string) {
     const id = doc.id || crypto.randomUUID();
     let number = doc.number;
     updateWorkspace(current => {
@@ -208,9 +212,19 @@ function WorkspaceShell() {
       const saved = { ...doc, id, number };
       return { ...current, documents: doc.id ? documents.map(item => item.id === id ? saved : item) : [saved, ...documents] };
     });
-    navigate({ view: route.view, id: id });
+    return { id, number };
+  }
+
+  function saveDocument(doc: BillingDocument, base?: string) {
+    const { id, number } = persistDocument(doc, base);
+    navigate({ view: route.view, id });
     setModal(null);
     setToast(number + " saved");
+  }
+
+  function markPaidFromList(doc: BillingDocument) {
+    const { number } = persistDocument({ ...doc, status: "Paid" }, JSON.stringify(doc));
+    setToast(number + " marked paid");
   }
 
   function saveMaster(item: Party | Product) {
@@ -233,6 +247,7 @@ function WorkspaceShell() {
       await navigator.clipboard.writeText(url.href);
       setToast(doc.number + " link copied");
     } catch {
+      open(doc);
       setToast("Copy the reference link from the address bar.");
     }
   }
@@ -260,7 +275,8 @@ function WorkspaceShell() {
           : view === "gst" ? <GstReports workspace={workspace} open={open} />
           : view === "settings" ? <Settings company={workspace.company} save={saveCompany} />
           : directory ? <Directory key={view} view={view} workspace={workspace} edit={id => editMaster({ view, id })} />
-          : <Documents key={view} view={view} workspace={workspace} open={open} create={start} />}
+          : <Documents key={view} view={view} workspace={workspace} open={open} edit={editDocument} create={start}
+            markPaid={markPaidFromList} copyLink={doc => void copyLink(doc)} />}
       </main>
     </div>
     <Dialog open={!!(modal || route.id)} onOpenChange={isOpen => { if (!isOpen) close(); }}>
@@ -270,7 +286,7 @@ function WorkspaceShell() {
           : modal?.type === "search" ? <GlobalSearch workspace={workspace} open={open} master={editMaster} start={start} drafts={openDrafts} />
           : modal?.type === "drafts" ? <DraftPicker workspace={workspace} resume={request => setModal({ type: "editor", request })} />
           : modal?.type === "create" || modal?.type === "return" ? <CreatePicker returnsOnly={modal.type === "return"} transaction={start} master={view => editMaster({ view })} drafts={openDrafts} />
-          : detail ? <DocumentDetail key={detail.id} doc={detail} workspace={workspace} open={open} edit={() => setModal({ type: "editor", request: { kind: detail.kind, id: detail.id } })} create={kind => start(kind, detail.id)} changeStatus={status => saveDocument({ ...detail, status })} copyLink={() => void copyLink(detail)} />
+          : detail ? <DocumentDetail key={detail.id} doc={detail} workspace={workspace} open={open} edit={() => editDocument(detail)} create={kind => start(kind, detail.id)} changeStatus={status => saveDocument({ ...detail, status }, JSON.stringify(detail))} copyLink={() => void copyLink(detail)} />
           : <header className="dialog-heading"><div><DialogTitle>Document unavailable</DialogTitle><DialogDescription>This reference can be opened in the browser where the document was saved.</DialogDescription></div><CircleHelp size={20} /></header>}
       </DialogContent>
     </Dialog>

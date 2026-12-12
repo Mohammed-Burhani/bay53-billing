@@ -39,6 +39,11 @@ export function KindIcon({ kind }: { kind: Kind }) {
   return <span className={"kind-icon tone-" + kinds[kind].tone}><Icon size={17} strokeWidth={1.8} /></span>;
 }
 
+export function documentActionName(kind: Kind, from: Kind) {
+  const converts = from === "quote" || (from === "sale" && kind === "invoice");
+  return (converts ? "Convert to " : "Create ") + kinds[kind].name.toLowerCase();
+}
+
 export function StatusBadge({ status, overdue }: { status: BillingDocument["status"] | "Converted"; overdue?: boolean }) {
   const display = overdue ? "Overdue" : status;
   return <span className={"status status-" + display.toLowerCase()}><i />{display}</span>;
