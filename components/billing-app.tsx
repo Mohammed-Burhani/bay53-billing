@@ -2,8 +2,8 @@
 
 import { useEffect, useState, type FormEvent, type KeyboardEvent } from "react";
 import { ArrowRight, Check, ChevronRight, CircleHelp, Command, LogOut, Menu, Plus, Search, Settings2, X } from "lucide-react";
-import { allKinds, documentMatches, kinds, matches, nextNumber, remainingQuantity, returnKinds, suggestedActions, type BillingDocument, type Company, type Kind, type Party, type Product, type Workspace } from "@/lib/billing";
-import { signOut, updateWorkspace, useSession, useWorkspace } from "@/lib/workspace";
+import { allKinds, documentMatches, duplicateSupplierBill, kinds, matches, nextNumber, remainingQuantity, returnKinds, suggestedActions, type BillingDocument, type Company, type Kind, type Party, type Product, type Workspace } from "@/lib/billing";
+import { signOut, updateWorkspace, useEditorDrafts, useSession, useWorkspace } from "@/lib/workspace";
 import { Brand, KindIcon, navigation, viewNames, WorkspaceAvatar, type View } from "./billing-ui";
 import { Directory, MasterEditor, Settings, type DirectoryView, type MasterRequest } from "./directory";
 import { DocumentEditor, type EditorRequest } from "./document-editor";
@@ -11,11 +11,12 @@ import { DocumentDetail, Documents } from "./documents";
 import { GstReports } from "./gst-reports";
 import { Login } from "./login";
 import { Overview } from "./overview";
+import { DraftPicker, DraftShortcut } from "./saved-drafts";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "./ui/dialog";
 
 type Route = { view: View; id?: string };
-type Modal = { type: "create" | "return" | "search" } | { type: "editor"; request: EditorRequest } | { type: "master"; request: MasterRequest };
+type Modal = { type: "create" | "return" | "search" | "drafts" } | { type: "editor"; request: EditorRequest } | { type: "master"; request: MasterRequest };
 type SearchResult = { key: string; title: string; description: string; kind?: Kind; action: () => void };
 
 function readRoute(): Route {
@@ -53,20 +54,22 @@ function Sidebar({ workspace, view, mobile, go, close }: { workspace: Workspace;
   </>;
 }
 
-function CreatePicker({ returnsOnly, transaction, master }: { returnsOnly: boolean; transaction: (kind: Kind) => void; master: (view: DirectoryView) => void }) {
+function CreatePicker({ returnsOnly, transaction, master, drafts }: { returnsOnly: boolean; transaction: (kind: Kind) => void; master: (view: DirectoryView) => void; drafts: () => void }) {
   return <>
     <header className="dialog-heading"><div><DialogTitle>{returnsOnly ? "New return or note" : "Create new"}</DialogTitle><DialogDescription>{returnsOnly ? "Choose how to record this adjustment." : "Start a transaction or add something to your directory."}</DialogDescription></div></header>
     <div className="create-list">
       {(returnsOnly ? returnKinds : allKinds).map(kind => <button type="button" key={kind} onClick={() => transaction(kind)}><KindIcon kind={kind} /><b>{kinds[kind].name}</b><ArrowRight size={15} /></button>)}
     </div>
-    {!returnsOnly && <div className="create-masters"><span>Add to directory</span><div>{(["customers", "suppliers", "products"] as const).map(view => <Button key={view} onClick={() => master(view)} size="sm" variant="outline"><Plus size={14} />{viewNames[view].slice(0, -1)}</Button>)}</div></div>}
+    {!returnsOnly && <div className="create-masters"><DraftShortcut onClick={drafts} /><span>Add to directory</span><div>{(["customers", "suppliers", "products"] as const).map(view => <Button key={view} onClick={() => master(view)} size="sm" variant="outline"><Plus size={14} />{viewNames[view].slice(0, -1)}</Button>)}</div></div>}
   </>;
 }
 
-function GlobalSearch({ workspace, open, master, start }: { workspace: Workspace; open: (doc: BillingDocument) => void; master: (request: MasterRequest) => void; start: (kind: Kind) => void }) {
+function GlobalSearch({ workspace, open, master, start, drafts }: { workspace: Workspace; open: (doc: BillingDocument) => void; master: (request: MasterRequest) => void; start: (kind: Kind) => void; drafts: () => void }) {
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(-1);
+  const draftCount = useEditorDrafts().length;
   const rows: SearchResult[] = [
+    ...(draftCount && matches(query, "resume saved drafts unfinished documents") ? [{ key: "drafts", title: "Resume drafts", description: draftCount + " unfinished " + (draftCount === 1 ? "document" : "documents"), action: drafts }] : []),
     ...workspace.documents.filter(doc => documentMatches(doc, query) || matches(query, workspace.documents.find(item => item.id === doc.sourceId)?.number ?? "")).slice(0, query ? 8 : 4)
       .map(doc => ({ key: doc.id, title: doc.number, description: kinds[doc.kind].name + " · " + doc.party.name, kind: doc.kind, action: () => open(doc) })),
     ...(query ? workspace.parties.filter(party => matches(query, party.name, party.gstin, party.email)).slice(0, 5).map(party => ({
@@ -166,11 +169,18 @@ function WorkspaceShell() {
     setModal({ type: "master", request });
   }
 
-  function saveDocument(doc: BillingDocument) {
+  function saveDocument(doc: BillingDocument, base?: string) {
     const id = doc.id || crypto.randomUUID();
     let number = doc.number;
     updateWorkspace(current => {
       const { documents } = current;
+      if (doc.id) {
+        const existing = documents.find(item => item.id === doc.id);
+        if (!existing) throw new Error("This document is no longer available.");
+        if (base !== undefined && base !== JSON.stringify(existing)) throw new Error("This document changed after you started the draft.");
+      }
+      const duplicate = duplicateSupplierBill(doc, documents);
+      if (duplicate) throw new Error("This supplier reference was already recorded as " + duplicate.number + ".");
       if (!doc.id) number = nextNumber(doc.kind, documents);
       const source = documents.find(item => item.id === doc.sourceId);
       const quantityReturn = doc.kind === "salesReturn" || doc.kind === "purchaseReturn";
@@ -229,6 +239,7 @@ function WorkspaceShell() {
 
   const view = route.view;
   const directory = view === "customers" || view === "suppliers" || view === "products";
+  const openDrafts = () => setModal({ type: "drafts" });
 
   return <div className="app-shell">
     <a href="#main" className="skip-link">Skip to workspace</a>
@@ -245,7 +256,7 @@ function WorkspaceShell() {
         </div>
       </header>
       <main id="main" className="workspace-main" tabIndex={-1}>
-        {view === "overview" ? <Overview workspace={workspace} go={go} create={start} createReturn={() => setModal({ type: "return" })} open={open} />
+        {view === "overview" ? <Overview workspace={workspace} go={go} create={start} createReturn={() => setModal({ type: "return" })} open={open} resumeDrafts={openDrafts} />
           : view === "gst" ? <GstReports workspace={workspace} open={open} />
           : view === "settings" ? <Settings company={workspace.company} save={saveCompany} />
           : directory ? <Directory key={view} view={view} workspace={workspace} edit={id => editMaster({ view, id })} />
@@ -254,10 +265,11 @@ function WorkspaceShell() {
     </div>
     <Dialog open={!!(modal || route.id)} onOpenChange={isOpen => { if (!isOpen) close(); }}>
       <DialogContent className={modal?.type === "editor" ? "document-modal" : modal?.type === "search" ? "search-modal" : detail && !modal ? "document-modal print-modal" : "small-modal"}>
-        {modal?.type === "editor" ? <DocumentEditor key={modal.request.kind + (modal.request.id || modal.request.sourceId || "")} workspace={workspace} request={modal.request} onSave={saveDocument} onCancel={close} />
+        {modal?.type === "editor" ? <DocumentEditor key={modal.request.draftKey ?? modal.request.kind + (modal.request.id || modal.request.sourceId || "")} workspace={workspace} request={modal.request} onSave={saveDocument} onOpen={open} onCancel={close} />
           : modal?.type === "master" ? <MasterEditor key={modal.request.view + (modal.request.id || "")} workspace={workspace} request={modal.request} save={saveMaster} cancel={close} />
-          : modal?.type === "search" ? <GlobalSearch workspace={workspace} open={open} master={editMaster} start={start} />
-          : modal?.type === "create" || modal?.type === "return" ? <CreatePicker returnsOnly={modal.type === "return"} transaction={start} master={view => editMaster({ view })} />
+          : modal?.type === "search" ? <GlobalSearch workspace={workspace} open={open} master={editMaster} start={start} drafts={openDrafts} />
+          : modal?.type === "drafts" ? <DraftPicker workspace={workspace} resume={request => setModal({ type: "editor", request })} />
+          : modal?.type === "create" || modal?.type === "return" ? <CreatePicker returnsOnly={modal.type === "return"} transaction={start} master={view => editMaster({ view })} drafts={openDrafts} />
           : detail ? <DocumentDetail key={detail.id} doc={detail} workspace={workspace} open={open} edit={() => setModal({ type: "editor", request: { kind: detail.kind, id: detail.id } })} create={kind => start(kind, detail.id)} changeStatus={status => saveDocument({ ...detail, status })} copyLink={() => void copyLink(detail)} />
           : <header className="dialog-heading"><div><DialogTitle>Document unavailable</DialogTitle><DialogDescription>This reference can be opened in the browser where the document was saved.</DialogDescription></div><CircleHelp size={20} /></header>}
       </DialogContent>

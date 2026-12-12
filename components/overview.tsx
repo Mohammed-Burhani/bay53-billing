@@ -4,6 +4,7 @@ import { useState } from "react";
 import { ArrowDownLeft, ArrowDownRight, ArrowRight, ArrowUpRight, CalendarDays, Check, ChevronRight, Clock3, FileText, NotebookPen, ReceiptText, RotateCcw, WalletCards } from "lucide-react";
 import { billableDocuments, convertedDocuments, dateKey, dateLabel, direction, kinds, money, posted, shiftedDate, totals, wholeMoney, type BillingDocument, type Kind, type Workspace } from "@/lib/billing";
 import { KindIcon, StatusBadge, type View } from "./billing-ui";
+import { DraftShortcut } from "./saved-drafts";
 import { Button } from "./ui/button";
 
 type OverviewProps = {
@@ -12,6 +13,7 @@ type OverviewProps = {
   create: (kind: Kind) => void;
   createReturn: () => void;
   open: (doc: BillingDocument) => void;
+  resumeDrafts: () => void;
 };
 
 const shortcuts = [
@@ -60,7 +62,7 @@ function SalesPulse({ documents, today }: { documents: BillingDocument[]; today:
   );
 }
 
-export function Overview({ workspace, go, create, createReturn, open }: OverviewProps) {
+export function Overview({ workspace, go, create, createReturn, open, resumeDrafts }: OverviewProps) {
   const today = dateKey();
   const documents = workspace.documents;
   const receivables = documents.filter(doc => doc.kind === "invoice" && doc.status === "Unpaid");
@@ -81,6 +83,7 @@ export function Overview({ workspace, go, create, createReturn, open }: Overview
         <div><div className="page-kicker"><i /> WORKSPACE OVERVIEW</div><h1>Billing overview<span>.</span></h1><p>Track what’s billed, what’s due, and what needs your attention.</p></div>
         <span className="date-chip"><CalendarDays size={16} />{dateLabel(today, { day: "numeric", month: "long", year: "numeric" })}</span>
       </header>
+      <DraftShortcut onClick={resumeDrafts} />
       <div className="dashboard-lead">
         <SalesPulse documents={documents} today={today} />
         <section className="quick-panel">

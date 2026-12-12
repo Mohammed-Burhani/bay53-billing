@@ -148,6 +148,38 @@ export function billableDocuments(documents: BillingDocument[]) {
   return documents.filter(doc => posted(doc) && doc.kind !== "quote" && !(doc.kind === "sale" && invoicedSales.has(doc.id)));
 }
 
+export function recentPartyItems(doc: BillingDocument, workspace: Workspace) {
+  const relevantKinds: Kind[] = doc.kind === "purchase" ? ["purchase"] : ["invoice", "sale"];
+  const seen = new Set(doc.lines.map(line => line.productId));
+  const products = new Map(workspace.products.map(product => [product.id, product]));
+  const history = billableDocuments(workspace.documents)
+    .filter(item => item.party.id === doc.party.id && item.id !== doc.id && item.date <= doc.date && relevantKinds.includes(item.kind))
+    .sort((a, b) => b.date.localeCompare(a.date) || b.number.localeCompare(a.number, "en-IN", { numeric: true }));
+  const items: { product: Product; reference: string; price: number }[] = [];
+
+  for (const record of history) {
+    for (const line of record.lines) {
+      const product = products.get(line.productId);
+      if (!product || seen.has(product.id)) continue;
+      seen.add(product.id);
+      const beforeTax = record.taxMode === "inclusive" ? line.price / (1 + line.gst / 100) : line.price;
+      const rate = doc.taxMode === "inclusive" ? beforeTax * (1 + product.gst / 100) : beforeTax;
+      items.push({ product, reference: record.number, price: Math.round((rate + Number.EPSILON) * 100) / 100 });
+      if (items.length === 3) return items;
+    }
+  }
+  return items;
+}
+
+export function duplicateSupplierBill(doc: BillingDocument, documents: BillingDocument[]) {
+  const clean = (value: string) => value.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
+  const fiscalYear = (date: string) => Number(date.slice(0, 4)) - (date.slice(5, 7) < "04" ? 1 : 0);
+  const reference = clean(doc.reference);
+  if (doc.kind !== "purchase" || !doc.party.id || !doc.date || !reference || doc.status === "Void") return undefined;
+  return documents.find(item => item.kind === "purchase" && item.id !== doc.id && item.status !== "Void"
+    && item.party.id === doc.party.id && fiscalYear(item.date) === fiscalYear(doc.date) && clean(item.reference) === reference);
+}
+
 export const direction = (kind: Kind) => ["salesReturn", "purchaseReturn", "credit"].includes(kind) ? -1 : 1;
 export const matches = (query: string, ...values: string[]) => query.trim().toLowerCase().split(/\s+/).every(token => values.join(" ").toLowerCase().includes(token));
 
