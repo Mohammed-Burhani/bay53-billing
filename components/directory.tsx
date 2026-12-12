@@ -34,33 +34,39 @@ export function Directory({ workspace, view, edit }: { workspace: Workspace; vie
   </div>;
 }
 
-export function MasterEditor({ workspace, request, save, cancel }: { workspace: Workspace; request: MasterRequest; save: (item: Party | Product) => void; cancel: () => void; }) {
+export function MasterEditor({ workspace, request, save, cancel }: { workspace: Workspace; request: MasterRequest; save: (item: Party | Product) => Promise<void>; cancel: () => void; }) {
   const { view, id } = request;
   const product = workspace.products.find(item => item.id === id);
   const party = workspace.parties.find(item => item.id === id);
   const [state, setState] = useState(party?.state ?? workspace.company.state);
   const [error, setError] = useState("");
+  const [pending, setPending] = useState(false);
   const Icon = icons[view];
 
-  function submit(event: FormEvent<HTMLFormElement>) {
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (pending) return;
     const fields = new FormData(event.currentTarget);
     const read = (key: string) => String(fields.get(key) ?? "").trim();
     const name = read("name");
     if (!name) return setError("Enter a name.");
     const id = request.id ?? crypto.randomUUID();
+    setPending(true);
+    setError("");
     try {
       if (view === "products") {
         const sku = read("sku");
         if (sku && workspace.products.some(item => item.id !== id && item.sku.toLowerCase() === sku.toLowerCase())) return setError("This SKU already exists.");
-        save({ id, name, sku, hsn: read("hsn"), unit: read("unit") || "pcs", price: Number(read("price")), gst: Number(read("gst")) });
+        await save({ id, name, sku, hsn: read("hsn"), unit: read("unit") || "pcs", price: Number(read("price")), gst: Number(read("gst")) });
       } else {
         const gstin = read("gstin").toUpperCase();
         if (gstin && !gstin.startsWith(state)) return setError("Choose the state that matches the GSTIN prefix.");
-        save({ id, name, gstin, state, role: view === "customers" ? "customer" : "supplier", address: read("address"), phone: read("phone"), email: read("email") });
+        await save({ id, name, gstin, state, role: view === "customers" ? "customer" : "supplier", address: read("address"), phone: read("phone"), email: read("email") });
       }
     } catch (error) {
       setError(error instanceof Error ? error.message : "Could not save this record.");
+    } finally {
+      setPending(false);
     }
   }
 
@@ -81,25 +87,30 @@ export function MasterEditor({ workspace, request, save, cancel }: { workspace: 
         <label className="field">Phone<input type="tel" name="phone" defaultValue={party?.phone} /></label>
         <label className="field span-2">Billing address<textarea name="address" defaultValue={party?.address} rows={2} /></label>
       </>}
-    </div><footer className="dialog-footer">{error && <p role="alert" className="form-error">{error}</p>}<Button variant="outline" type="button" onClick={cancel}>Cancel</Button><Button type="submit"><Save size={16} /> Save {labels[view]}</Button></footer></form>
+    </div><footer className="dialog-footer">{error && <p role="alert" className="form-error">{error}</p>}<Button variant="outline" type="button" onClick={cancel}>Cancel</Button><Button type="submit" disabled={pending}><Save size={16} /> {pending ? "Saving…" : "Save " + labels[view]}</Button></footer></form>
   </>;
 }
 
-export function Settings({ company, save }: { company: Company; save: (company: Company) => void }) {
+export function Settings({ company, save }: { company: Company; save: (company: Company) => Promise<void> }) {
   const [state, setState] = useState(company.state);
   const [error, setError] = useState("");
-  function submit(event: FormEvent<HTMLFormElement>) {
+  const [pending, setPending] = useState(false);
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (pending) return;
     const fields = new FormData(event.currentTarget);
     const name = String(fields.get("name")).trim();
     const gstin = String(fields.get("gstin")).trim().toUpperCase();
     if (!name) return setError("Enter the business name.");
     if (gstin && !gstin.startsWith(state)) return setError("Choose the state that matches the GSTIN prefix.");
     setError("");
+    setPending(true);
     try {
-      save({ name, gstin, state, address: String(fields.get("address")).trim() });
-    } catch {
-      setError("Could not save the workspace settings.");
+      await save({ name, gstin, state, address: String(fields.get("address")).trim() });
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not save the workspace settings.");
+    } finally {
+      setPending(false);
     }
   }
 
@@ -111,7 +122,7 @@ export function Settings({ company, save }: { company: Company; save: (company: 
         <label className="field">State<StateField value={state} onChange={setState} /></label>
         <label className="field">GSTIN<input name="gstin" pattern="[0-9A-Za-z]{15}" title="Enter the 15-character GSTIN" maxLength={15} defaultValue={company.gstin} /></label>
         <label className="field span-2">Address<textarea name="address" rows={3} defaultValue={company.address} /></label>
-      </div><footer className="dialog-footer">{error && <p role="alert" className="form-error">{error}</p>}<Button type="submit">Save business profile <ArrowRight size={16} /></Button></footer></form>
+      </div><footer className="dialog-footer">{error && <p role="alert" className="form-error">{error}</p>}<Button type="submit" disabled={pending}>{pending ? "Saving…" : "Save business profile"} <ArrowRight size={16} /></Button></footer></form>
     </section>
   </div>;
 }

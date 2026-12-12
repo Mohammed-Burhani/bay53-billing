@@ -1,178 +1,201 @@
 "use client";
 
-import { useMemo, useSyncExternalStore } from "react";
-import { dateKey, kinds, lineFromProduct, shiftedDate, type BillingDocument, type Kind, type Party, type Product, type Status, type Workspace } from "./billing";
+import { createContext, createElement, useContext, type ReactNode } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import type { BillingDocument, Company, Party, Product, Workspace } from "./billing";
 
-const dataKey = "bay53.billing.v1";
-const authKey = "bay53.session.v1";
-const draftsKey = "bay53.billing.drafts.v1";
-const documentListKey = "bay53.billing.list-view";
-const workspaceEvent = "bay53:workspace";
-const authEvent = "bay53:session";
-const draftsEvent = "bay53:drafts";
-const documentListEvent = "bay53:document-list";
-
-export type EditorDraft = { key: string; doc: BillingDocument; updatedAt: number; base?: string };
+export type EditorDraft = { key: string; doc: BillingDocument; updatedAt: number };
 export type DocumentListMode = "worklist" | "table";
+export type Organization = { id: string; profile: Company };
+type Scope = { client: SupabaseClient; organizationId: string; userId: string };
 
-export const demoLogin = { username: "demo", password: "bay53" };
+const WorkspaceContext = createContext<Scope | null>(null);
+export function WorkspaceScope({ value, children }: { value: Scope; children: ReactNode }) {
+  return createElement(WorkspaceContext.Provider, { value }, children);
+}
 
-export function createDemoWorkspace(today = dateKey()): Workspace {
-  const company = { name: "Bay53 Trading", gstin: "", state: "29", address: "Bengaluru, Karnataka" };
-  const parties: Party[] = [
-    { id: "p1", role: "customer", name: "Meridian Studio", state: "29", email: "accounts@meridian.example", phone: "", address: "Bengaluru, Karnataka", gstin: "29ABCDE1234F1Z5" },
-    { id: "p2", role: "customer", name: "Northstar Retail", state: "27", email: "billing@northstar.example", phone: "", address: "Mumbai, Maharashtra", gstin: "27ABCDE1234F1Z3" },
-    { id: "p3", role: "customer", name: "Common Ground Interiors", state: "29", email: "office@commonground.example", phone: "", address: "Bengaluru, Karnataka", gstin: "" },
-    { id: "p4", role: "supplier", name: "Atlas Supplies", state: "29", email: "orders@atlas.example", phone: "", address: "Mysuru, Karnataka", gstin: "29BCDEF2345A1Z8" },
-    { id: "p5", role: "supplier", name: "Papertrail Wholesale", state: "33", email: "sales@papertrail.example", phone: "", address: "Chennai, Tamil Nadu", gstin: "33BCDEF2345A1Z9" },
-  ];
-  const products: Product[] = [
-    { id: "s1", name: "Oak monitor stand", sku: "DSK-01", hsn: "4421", price: 3200, gst: 18, unit: "pcs" },
-    { id: "s2", name: "Modular desk lamp", sku: "LGT-02", hsn: "9405", price: 4750, gst: 18, unit: "pcs" },
-    { id: "s3", name: "Workspace setup", sku: "SVC-01", hsn: "9987", price: 12000, gst: 18, unit: "job" },
-    { id: "s4", name: "A5 grid notebook", sku: "STN-04", hsn: "4820", price: 260, gst: 12, unit: "pcs" },
-    { id: "s5", name: "Birch cable tray", sku: "DSK-03", hsn: "4421", price: 1850, gst: 18, unit: "pcs" },
-  ];
-  const seed: [number, Kind, number, number, number, number, Status, number][] = [
-    [1048, "invoice", 0, 0, 1, 7, "Unpaid", 10],
-    [1012, "quote", 1, 1, 2, 4, "Sent", 12],
-    [1031, "purchase", 3, 2, 0, 10, "Paid", 2],
-    [1047, "invoice", 2, 3, 0, 6, "Paid", 4],
-    [1056, "sale", 1, 4, 3, 38, "Completed", 0],
-    [1011, "quote", 2, 5, 1, 3, "Draft", 7],
-    [1046, "invoice", 1, 6, 2, 5, "Unpaid", -2],
-    [1030, "purchase", 4, 7, 4, 14, "Unpaid", 8],
-    [1045, "invoice", 0, 9, 1, 5, "Paid", 3],
-    [1055, "sale", 2, 11, 0, 8, "Completed", 0],
-    [1044, "invoice", 2, 14, 4, 7, "Paid", 5],
-    [1043, "invoice", 1, 17, 3, 49, "Paid", 0],
-    [1042, "invoice", 0, 24, 0, 10, "Paid", 0],
-    [1054, "sale", 1, 30, 2, 2, "Completed", 0],
-  ];
-  const documents: BillingDocument[] = seed.map(([sequence, kind, partyIndex, daysAgo, productIndex, quantity, status, dueOffset]) => {
-    const number = kinds[kind].prefix + "-" + sequence;
-    const date = shiftedDate(today, -daysAgo);
-    const party = parties[partyIndex];
-    return {
-      id: number, number, kind, date, company, party, status, due: shiftedDate(today, dueOffset),
-      place: kind === "purchase" ? company.state : party.state, reference: kind === "purchase" ? "PO-" + sequence : "",
-      taxMode: "exclusive", lines: [{ ...lineFromProduct(products[productIndex], number + "-1"), quantity }], notes: "",
-    };
+function useScope() {
+  const scope = useContext(WorkspaceContext);
+  if (!scope) throw new Error("Select a billing workspace.");
+  return scope;
+}
+
+const orgKey = (userId: string) => ["billing", userId, "organizations"] as const;
+const workspaceKey = (scope: Scope) => ["billing", scope.userId, scope.organizationId, "workspace"] as const;
+const draftsKey = (scope: Scope) => ["billing", scope.userId, scope.organizationId, "drafts"] as const;
+const layoutKey = (scope: Scope) => ["billing", scope.userId, scope.organizationId, "list-view"] as const;
+const writeScope = (scope: Scope) => ({ id: "billing:" + scope.userId + ":" + scope.organizationId });
+
+function checked<T>(result: { data: T | null; error: { message: string } | null }): T {
+  if (result.error) throw new Error(result.error.message);
+  return result.data as T;
+}
+
+export function useOrganizations(client: SupabaseClient, userId: string) {
+  return useQuery({
+    queryKey: orgKey(userId),
+    queryFn: async ({ signal }) => checked<Organization[]>(await client.from("billing_organizations").select("id,profile").order("id").abortSignal(signal)),
   });
-  return { company, parties, products, documents };
 }
 
-function subscribe(event: string, callback: () => void) {
-  window.addEventListener(event, callback);
-  window.addEventListener("storage", callback);
-  return () => {
-    window.removeEventListener(event, callback);
-    window.removeEventListener("storage", callback);
-  };
+export function useCreateOrganization(client: SupabaseClient, userId: string) {
+  const cache = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ name, state }: { name: string; state: string }) =>
+      checked<string>(await client.rpc("billing_create_organization", { p_name: name, p_state: state })),
+    onSuccess: () => cache.invalidateQueries({ queryKey: orgKey(userId) }),
+  });
 }
 
-const subscribeData = (callback: () => void) => subscribe(workspaceEvent, callback);
-const subscribeAuth = (callback: () => void) => subscribe(authEvent, callback);
-const subscribeDrafts = (callback: () => void) => subscribe(draftsEvent, callback);
-const subscribeDocumentList = (callback: () => void) => subscribe(documentListEvent, callback);
-function readStorage(key: string) {
-  try {
-    return localStorage.getItem(key) ?? "";
-  } catch {
-    return "";
+async function readWorkspaceRows<T>(scope: Scope, table: "billing_parties" | "billing_products" | "billing_documents", signal: AbortSignal) {
+  const rows: T[] = [];
+  const pageSize = 400;
+  for (let offset = 0; ; offset += pageSize) {
+    const records = checked<{ data: T }[]>(await scope.client.from(table).select("data")
+      .eq("organization_id", scope.organizationId).order("id").range(offset, offset + pageSize - 1).abortSignal(signal));
+    rows.push(...records.map(record => record.data));
+    if (records.length < pageSize) return rows;
   }
-}
-const getData = () => readStorage(dataKey);
-const getDraftData = () => readStorage(draftsKey);
-const getAuth = () => readStorage(authKey) === "true";
-const serverData = () => "";
-const serverAuth = () => false;
-const defaultDocumentList = (): DocumentListMode => "worklist";
-const getDocumentList = (): DocumentListMode => readStorage(documentListKey) === "table" ? "table" : defaultDocumentList();
-
-function readData(raw: string): Workspace {
-  if (raw) {
-    try {
-      const stored = JSON.parse(raw) as Workspace;
-      if (stored.company && Array.isArray(stored.parties) && Array.isArray(stored.products) && Array.isArray(stored.documents)) return stored;
-    } catch {
-      // A malformed snapshot falls back to the demo dataset.
-    }
-  }
-  return createDemoWorkspace();
 }
 
 export function useWorkspace() {
-  const raw = useSyncExternalStore(subscribeData, getData, serverData);
-  return useMemo(() => readData(raw), [raw]);
+  const scope = useScope();
+  return useQuery({
+    queryKey: workspaceKey(scope),
+    queryFn: async ({ signal }): Promise<Workspace> => {
+      const [organization, parties, products, documents] = await Promise.all([
+        scope.client.from("billing_organizations").select("profile").eq("id", scope.organizationId).abortSignal(signal).single(),
+        readWorkspaceRows<Party>(scope, "billing_parties", signal),
+        readWorkspaceRows<Product>(scope, "billing_products", signal),
+        readWorkspaceRows<BillingDocument>(scope, "billing_documents", signal),
+      ]);
+      const { profile } = checked<{ profile: Company }>(organization);
+      return { company: profile, parties, products, documents };
+    },
+  });
 }
 
-export function useDocumentListMode() {
-  return useSyncExternalStore(subscribeDocumentList, getDocumentList, defaultDocumentList);
-}
-
-export function setDocumentListMode(mode: DocumentListMode) {
-  localStorage.setItem(documentListKey, mode);
-  window.dispatchEvent(new Event(documentListEvent));
-}
-
-export function updateWorkspace(change: (current: Workspace) => Workspace) {
-  const next = change(readData(getData()));
-  localStorage.setItem(dataKey, JSON.stringify(next));
-  window.dispatchEvent(new Event(workspaceEvent));
-}
-
-function parseDrafts(raw: string): EditorDraft[] {
-  if (!raw) return [];
-  try {
-    const value: unknown = JSON.parse(raw);
-    return Array.isArray(value) ? value : [];
-  } catch {
-    return [];
-  }
+export function useDraftQuery() {
+  const scope = useScope();
+  return useQuery({
+    queryKey: draftsKey(scope),
+    queryFn: async ({ signal }) => {
+      const result = await scope.client.from("billing_drafts").select("data,draft_key,updated_at")
+        .eq("organization_id", scope.organizationId).eq("user_id", scope.userId).order("updated_at", { ascending: false }).abortSignal(signal);
+      return checked<{ data: BillingDocument; draft_key: string; updated_at: string }[]>(result).map<EditorDraft>(
+        row => ({ key: row.draft_key, doc: row.data, updatedAt: Date.parse(row.updated_at) }),
+      );
+    },
+  });
 }
 
 export function useEditorDrafts() {
-  const raw = useSyncExternalStore(subscribeDrafts, getDraftData, serverData);
-  return useMemo(() => parseDrafts(raw), [raw]);
+  return useDraftQuery().data ?? [];
 }
 
-export function getEditorDraft(key: string) {
-  return parseDrafts(getDraftData()).find(draft => draft.key === key);
+export function useStoreDraft() {
+  const scope = useScope();
+  const cache = useQueryClient();
+  return useMutation({
+    scope: writeScope(scope),
+    mutationFn: async (draft: { key: string; doc: BillingDocument }) => {
+      const row = checked<{ updated_at: string }>(await scope.client.from("billing_drafts").upsert({
+        organization_id: scope.organizationId, user_id: scope.userId, draft_key: draft.key,
+        data: draft.doc, updated_at: new Date().toISOString(),
+      }, { onConflict: "organization_id,user_id,draft_key" }).select("updated_at").single());
+      return { ...draft, updatedAt: Date.parse(row.updated_at) };
+    },
+    onSuccess: draft => {
+      cache.setQueryData<EditorDraft[]>(draftsKey(scope), current => [draft, ...(current ?? []).filter(item => item.key !== draft.key)]);
+    },
+  });
 }
 
-function changeDrafts(change: (drafts: EditorDraft[]) => EditorDraft[]) {
-  try {
-    localStorage.setItem(draftsKey, JSON.stringify(change(parseDrafts(getDraftData()))));
-    window.dispatchEvent(new Event(draftsEvent));
-    return true;
-  } catch {
-    return false;
-  }
+export function useRemoveDraft() {
+  const scope = useScope();
+  const cache = useQueryClient();
+  return useMutation({
+    scope: writeScope(scope),
+    mutationFn: async (key: string) => {
+      checked(await scope.client.from("billing_drafts").delete().eq("organization_id", scope.organizationId).eq("user_id", scope.userId).eq("draft_key", key));
+    },
+    onSuccess: (_, key) => {
+      cache.setQueryData<EditorDraft[]>(draftsKey(scope), current => (current ?? []).filter(item => item.key !== key));
+      void cache.invalidateQueries({ queryKey: draftsKey(scope) });
+    },
+  });
 }
 
-export function storeEditorDraft(draft: Omit<EditorDraft, "updatedAt">) {
-  const updatedAt = Date.now();
-  return changeDrafts(current => [{ ...draft, updatedAt }, ...current.filter(item => item.key !== draft.key)]);
+export function useSaveDocument() {
+  const scope = useScope();
+  const cache = useQueryClient();
+  return useMutation({
+    scope: writeScope(scope),
+    mutationFn: async ({ doc, draftKey }: { doc: BillingDocument; draftKey?: string }) => checked<BillingDocument>(await scope.client.rpc("billing_save_document", {
+      p_org: scope.organizationId, p_id: doc.id || draftKey, p_document: doc,
+      p_revision: doc.revision ?? null, p_draft_key: draftKey ?? null,
+    })),
+    onSuccess: (saved, { draftKey }) => {
+      cache.setQueryData<Workspace>(workspaceKey(scope), current => current && ({
+        ...current, documents: [saved, ...current.documents.filter(item => item.id !== saved.id)],
+      }));
+      if (draftKey) cache.setQueryData<EditorDraft[]>(draftsKey(scope), current => (current ?? []).filter(item => item.key !== draftKey));
+      void cache.invalidateQueries({ queryKey: workspaceKey(scope) });
+      void cache.invalidateQueries({ queryKey: draftsKey(scope) });
+    },
+  });
 }
 
-export function removeEditorDraft(key: string) {
-  return changeDrafts(current => current.filter(item => item.key !== key));
+export function useSaveMaster() {
+  const scope = useScope();
+  const cache = useQueryClient();
+  return useMutation({
+    mutationFn: async (item: Party | Product) => {
+      const table = "sku" in item ? "billing_products" : "billing_parties";
+      checked(await scope.client.from(table).upsert({ organization_id: scope.organizationId, id: item.id, data: item }, { onConflict: "organization_id,id" }));
+    },
+    onSuccess: () => cache.invalidateQueries({ queryKey: workspaceKey(scope) }),
+  });
 }
 
-export function useSession() {
-  return useSyncExternalStore(subscribeAuth, getAuth, serverAuth);
+export function useSaveCompany() {
+  const scope = useScope();
+  const cache = useQueryClient();
+  return useMutation({
+    mutationFn: async (profile: Company) => {
+      checked(await scope.client.from("billing_organizations").update({ profile }).eq("id", scope.organizationId).select("id").single());
+    },
+    onSuccess: () => Promise.all([
+      cache.invalidateQueries({ queryKey: workspaceKey(scope) }),
+      cache.invalidateQueries({ queryKey: orgKey(scope.userId) }),
+    ]),
+  });
 }
 
-export function signIn(username: string, password: string) {
-  if (username.trim() !== demoLogin.username || password !== demoLogin.password) return false;
-  if (!getData()) updateWorkspace(current => current);
-  localStorage.setItem(authKey, "true");
-  window.dispatchEvent(new Event(authEvent));
-  return true;
-}
-
-export function signOut() {
-  localStorage.removeItem(authKey);
-  window.dispatchEvent(new Event(authEvent));
+export function useDocumentListMode() {
+  const scope = useScope();
+  const cache = useQueryClient();
+  const preference = useQuery({
+    queryKey: layoutKey(scope),
+    queryFn: async ({ signal }): Promise<DocumentListMode> => {
+      const row = checked<{ document_list: DocumentListMode } | null>(await scope.client.from("billing_preferences").select("document_list")
+        .eq("organization_id", scope.organizationId).eq("user_id", scope.userId).abortSignal(signal).maybeSingle());
+      return row?.document_list ?? "worklist";
+    },
+  });
+  const update = useMutation({
+    scope: { id: "layout:" + scope.userId + ":" + scope.organizationId },
+    mutationFn: async (mode: DocumentListMode) => {
+      checked(await scope.client.from("billing_preferences").upsert({
+        organization_id: scope.organizationId, user_id: scope.userId, document_list: mode,
+      }, { onConflict: "organization_id,user_id" }));
+    },
+    onMutate: async (mode) => {
+      await cache.cancelQueries({ queryKey: layoutKey(scope) });
+      cache.setQueryData(layoutKey(scope), mode);
+    },
+    onError: () => cache.invalidateQueries({ queryKey: layoutKey(scope) }),
+  });
+  return { mode: preference.data ?? "worklist", setMode: update.mutate, error: update.error };
 }

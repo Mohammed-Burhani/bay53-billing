@@ -1,13 +1,13 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowRight, Check, CircleHelp, History, Link2, Plus, Save, TriangleAlert, Trash2 } from "lucide-react";
 import {
-  dateKey, duplicateSupplierBill, initialStatus, isInward, kinds, lineFromProduct, lineTotals, money, nextNumber, partyRole,
+  dateKey, duplicateSupplierBill, initialStatus, isInward, kinds, lineFromProduct, lineTotals, money, partyRole,
   recentPartyItems, remainingQuantity, shiftedDate, stateNames, statusOptions, suggestedActions, taxRegion, totals,
   type BillingDocument, type Kind, type Line, type Workspace,
 } from "@/lib/billing";
-import { getEditorDraft, removeEditorDraft, storeEditorDraft } from "@/lib/workspace";
+import { useEditorDrafts, useRemoveDraft, useStoreDraft } from "@/lib/workspace";
 import { KindIcon } from "./billing-ui";
 import { Button } from "./ui/button";
 import { DialogDescription, DialogTitle } from "./ui/dialog";
@@ -30,7 +30,7 @@ function makeDraft(workspace: Workspace, request: EditorRequest): BillingDocumen
     quantity: isQuantityReturn(kind) ? remainingQuantity(source, line, workspace.documents) : line.quantity,
   })).filter(line => line.quantity > 0);
   return {
-    id: "", number: nextNumber(kind, workspace.documents), kind, company, party, date,
+    id: "", number: "", kind, company, party, date,
     due: ["invoice", "quote", "purchase"].includes(kind) ? shiftedDate(date, 14) : "",
     status: initialStatus(kind), place: source?.place ?? company.state, taxMode: source?.taxMode ?? "exclusive",
     lines: sourceLines ?? [emptyLine()], reference: source && (kind === "invoice" || kind === "sale") ? source.reference : "",
@@ -61,19 +61,23 @@ function StateField({ value, onChange }: { value: string; onChange: (value: stri
 export { StateField };
 
 export function DocumentEditor({ workspace, request, onSave, onCancel, onOpen }: {
-  workspace: Workspace; request: EditorRequest; onSave: (doc: BillingDocument, base?: string) => void;
+  workspace: Workspace; request: EditorRequest; onSave: (doc: BillingDocument, draftKey: string) => Promise<void>;
   onCancel: () => void; onOpen: (doc: BillingDocument) => void;
 }) {
+  const drafts = useEditorDrafts();
+  const { mutateAsync: storeDraft } = useStoreDraft();
+  const { mutateAsync: removeDraft } = useRemoveDraft();
   const [initial] = useState(() => {
     const key = request.draftKey ?? (request.id ? "edit:" + request.id : crypto.randomUUID());
-    const saved = getEditorDraft(key);
-    const doc = saved?.doc ?? makeDraft(workspace, request);
-    const base = saved ? saved.base : doc.id ? JSON.stringify(doc) : undefined;
-    return { key, doc: doc.id ? doc : { ...doc, number: nextNumber(doc.kind, workspace.documents) }, base, saved: !!saved };
+    const saved = drafts.find(item => item.key === key);
+    return { key, doc: saved?.doc ?? makeDraft(workspace, request), saved: !!saved };
   });
   const [doc, setDoc] = useState(initial.doc);
-  const [draftState, setDraftState] = useState<"empty" | "saved" | "unavailable">(initial.saved ? "saved" : "empty");
+  const [draftState, setDraftState] = useState<"empty" | "saving" | "saved" | "unavailable">(initial.saved ? "saved" : "empty");
   const [error, setError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const scheduled = useRef<{ timer: number; draft: { key: string; doc: BillingDocument } } | null>(null);
+  const generation = useRef(0);
   const source = workspace.documents.find(item => item.id === doc.sourceId);
   const linkedReturn = !!source && isQuantityReturn(doc.kind);
   const sourceChoices = workspace.documents.filter(item => suggestedActions(item, workspace.documents).includes(doc.kind));
@@ -82,11 +86,42 @@ export function DocumentEditor({ workspace, request, onSave, onCancel, onOpen }:
   const hasDue = ["invoice", "quote", "purchase"].includes(doc.kind);
   const duplicate = duplicateSupplierBill(doc, workspace.documents);
   const suggestions = doc.party.id && !source && ["quote", "sale", "invoice", "purchase"].includes(doc.kind) ? recentPartyItems(doc, workspace) : [];
-  const changedElsewhere = doc.id && initial.base !== JSON.stringify(workspace.documents.find(item => item.id === doc.id));
+  const current = workspace.documents.find(item => item.id === doc.id);
+  const changedElsewhere = !!doc.id && (!current || current.revision !== doc.revision);
+
+  useEffect(() => () => {
+    const task = scheduled.current;
+    if (task) {
+      window.clearTimeout(task.timer);
+      scheduled.current = null;
+      void storeDraft(task.draft).catch(() => {});
+    }
+  }, [storeDraft]);
+
+  function cancelScheduledDraft() {
+    if (scheduled.current) window.clearTimeout(scheduled.current.timer);
+    scheduled.current = null;
+    generation.current += 1;
+  }
+
+  function scheduleDraft(next: BillingDocument) {
+    cancelScheduledDraft();
+    const version = generation.current;
+    const draft = { key: initial.key, doc: next };
+    setDraftState("saving");
+    const timer = window.setTimeout(() => {
+      scheduled.current = null;
+      void storeDraft(draft).then(
+        () => { if (version === generation.current) setDraftState("saved"); },
+        () => { if (version === generation.current) setDraftState("unavailable"); },
+      );
+    }, 300);
+    scheduled.current = { timer, draft };
+  }
 
   function changeDoc(next: BillingDocument) {
     setDoc(next);
-    setDraftState(storeEditorDraft({ key: initial.key, doc: next, base: initial.base }) ? "saved" : "unavailable");
+    scheduleDraft(next);
   }
 
   function field<K extends keyof BillingDocument>(key: K, value: BillingDocument[K]) {
@@ -115,24 +150,37 @@ export function DocumentEditor({ workspace, request, onSave, onCancel, onOpen }:
     field("lines", replaceBlank ? [line] : [...doc.lines, line]);
   }
 
-  function discard() {
-    if (removeEditorDraft(initial.key)) onCancel();
-    else setError("The saved draft could not be removed from this browser.");
+  async function discard() {
+    if (submitting) return;
+    cancelScheduledDraft();
+    setSubmitting(true);
+    try {
+      await removeDraft(initial.key);
+      onCancel();
+    } catch {
+      setError("Could not discard this draft. Try again.");
+    } finally {
+      setSubmitting(false);
+    }
   }
 
-  function submit(event: FormEvent<HTMLFormElement>) {
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError("");
-    if (duplicate || changedElsewhere) return;
+    if (submitting || duplicate || changedElsewhere) return;
     if (!doc.party.id) return setError("Select a " + partyRole(doc.kind) + " before saving.");
     if (doc.due && doc.due < doc.date) return setError("The due date must be on or after the document date.");
     if (source && source.date > doc.date) return setError("The document date must be on or after the linked document date.");
     if (!doc.lines.length || doc.lines.some(line => !line.name.trim() || !(line.quantity > 0))) return setError("Add at least one named item with a quantity greater than zero.");
+    cancelScheduledDraft();
+    setSubmitting(true);
     try {
-      onSave({ ...doc, reference: doc.reference.trim(), notes: doc.notes.trim(), lines: doc.lines.map(line => ({ ...line, name: line.name.trim(), hsn: line.hsn.trim() })) }, initial.base);
-      if (draftState !== "empty") removeEditorDraft(initial.key);
+      await onSave({ ...doc, reference: doc.reference.trim(), notes: doc.notes.trim(), lines: doc.lines.map(line => ({ ...line, name: line.name.trim(), hsn: line.hsn.trim() })) }, initial.key);
     } catch (error) {
       setError(error instanceof Error ? error.message : "Could not save the document.");
+      scheduleDraft(doc);
+    } finally {
+      setSubmitting(false);
     }
   }
 
@@ -140,10 +188,10 @@ export function DocumentEditor({ workspace, request, onSave, onCancel, onOpen }:
     <>
       <header className="dialog-heading editor-heading"><KindIcon kind={doc.kind} /><div>
         <DialogTitle>{request.id ? "Edit " : "New "}{kinds[doc.kind].name.toLowerCase()}</DialogTitle>
-        <DialogDescription>{doc.number}{source ? " · Linked to " + source.number : " · GST calculated as you type"}</DialogDescription>
+        <DialogDescription>{doc.number || "Number assigned on save"}{source ? " · Linked to " + source.number : " · GST calculated as you type"}</DialogDescription>
       </div></header>
       <form className="editor-form" onSubmit={submit}>
-        <div className="editor-body">
+        <fieldset className="editor-body" disabled={submitting}>
           <div className="editor-main">
             {changedElsewhere && <div className="editor-warning" role="alert"><TriangleAlert size={17} /><span>This document changed after you started the draft. Discard this draft before editing the current version.</span></div>}
             {source && <div className="source-banner"><Link2 size={17} /><span>Linked to <b>{source.number}</b> · {source.party.name}</span></div>}
@@ -209,15 +257,15 @@ export function DocumentEditor({ workspace, request, onSave, onCancel, onOpen }:
             </div>
             <div className="editor-reference-note"><Link2 size={17} /><span>{source ? <><b>{source.number}</b><br />This document keeps its source reference.</> : <>Use an external reference to find this document again in search.</>}</span></div>
           </aside>
-        </div>
+        </fieldset>
         <footer className="dialog-footer">
           {(draftState !== "empty" || error) && <div className="editor-save-state">
             {error && <p role="alert" className="form-error">{error}</p>}
-            <span role="status" className={draftState === "unavailable" ? "form-error" : "draft-status"}>{draftState === "saved" ? <><Check size={15} /> Draft saved on this device</> : draftState === "unavailable" ? "Draft could not be saved on this device." : null}</span>
-            {(draftState === "saved" || initial.saved) && <Button type="button" variant="ghost" size="sm" onClick={discard}>Discard draft</Button>}
+            <span role="status" className={draftState === "unavailable" ? "form-error" : "draft-status"}>{draftState === "saved" ? <><Check size={15} /> Draft saved</> : draftState === "unavailable" ? "Draft could not be saved. Edit a field to retry." : draftState === "saving" ? "Saving draft…" : null}</span>
+            {(draftState !== "empty" || initial.saved) && <Button type="button" variant="ghost" size="sm" disabled={submitting} onClick={() => void discard()}>Discard draft</Button>}
           </div>}
-          <Button variant="outline" type="button" onClick={onCancel}>{draftState === "saved" ? "Close editor" : "Cancel"}</Button>
-          <Button type="submit" disabled={!!(duplicate || changedElsewhere)}><Save size={16} /> Save {kinds[doc.kind].name.toLowerCase()} <ArrowRight size={16} /></Button>
+          <Button variant="outline" type="button" disabled={submitting} onClick={onCancel}>{draftState === "saved" || draftState === "saving" ? "Close editor" : "Cancel"}</Button>
+          <Button type="submit" disabled={submitting || !!(duplicate || changedElsewhere)}><Save size={16} /> {submitting ? "Saving…" : "Save " + kinds[doc.kind].name.toLowerCase()} <ArrowRight size={16} /></Button>
         </footer>
       </form>
     </>

@@ -100,6 +100,13 @@
 .tax-table td, .tax-table th { white-space: nowrap; }
 .text-link { font-weight: 700; color: #436235; }
 .report-note { margin-top: 14px; color: var(--muted); font-size: 12px; }
+.workspace-message { display: grid; justify-items: start; gap: 10px; }
+.workspace-message > p { margin: 0; }
+.workspace-message form { width: 100%; }
+.workspace-selector { display: grid; gap: 4px; margin: 0 0 8px; color: #c9d4c5; font-size: 11px; }
+.workspace-selector select { width: 100%; min-height: 36px; padding: 0 7px; border: 1px solid #485944; border-radius: 7px; background: #263326; color: #fff; }
+.sidebar-error { color: #ffd0c2; }
+.editor-body { min-inline-size: 0; }
 
 .dialog-overlay { position: fixed; inset: 0; background: #18221975; z-index: 10; backdrop-filter: blur(2px); }
 .dialog-content { position: fixed; top: 50%; left: 50%; z-index: 11; transform: translate(-50%, -50%); width: min(94vw, 530px); max-height: 92dvh; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; border: 1px solid #dbe3d4; background: #fff; border-radius: 16px; box-shadow: 0 20px 75px #14231145; }
