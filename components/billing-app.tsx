@@ -2,16 +2,16 @@
 
 import { useEffect, useState, type FormEvent, type KeyboardEvent } from "react";
 import { ArrowRight, Check, ChevronRight, CircleHelp, Command, LogOut, Menu, Plus, Search, Settings2, X } from "lucide-react";
-import { allKinds, documentMatches, duplicateSupplierBill, kinds, matches, nextNumber, remainingQuantity, returnKinds, suggestedActions, type BillingDocument, type Company, type Kind, type Party, type Product, type Workspace } from "@/lib/billing";
-import { signOut, updateWorkspace, useEditorDrafts, useSession, useWorkspace } from "@/lib/workspace";
+import { allKinds, documentMatches, kinds, matches, returnKinds, type BillingDocument, type Company, type Kind, type Party, type Product, type Workspace } from "@/lib/billing";
+import { useDraftQuery, useEditorDrafts, useSaveCompany, useSaveDocument, useSaveMaster, useWorkspace } from "@/lib/workspace";
 import { Brand, KindIcon, navigation, viewNames, WorkspaceAvatar, type View } from "./billing-ui";
 import { Directory, MasterEditor, Settings, type DirectoryView, type MasterRequest } from "./directory";
 import { DocumentEditor, type EditorRequest } from "./document-editor";
 import { DocumentDetail, Documents } from "./documents";
 import { GstReports } from "./gst-reports";
-import { Login } from "./login";
 import { Overview } from "./overview";
 import { DraftPicker, DraftShortcut } from "./saved-drafts";
+import { WorkspaceAuth, WorkspaceMessage, type WorkspaceAccount } from "./workspace-auth";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "./ui/dialog";
 
@@ -35,7 +35,10 @@ function routeUrl(route: Route) {
   return url;
 }
 
-function Sidebar({ workspace, view, mobile, go, close }: { workspace: Workspace; view: View; mobile: boolean; go: (view: View) => void; close: () => void }) {
+function Sidebar({ workspace, account, view, mobile, go, close }: {
+  workspace: Workspace; account: WorkspaceAccount; view: View; mobile: boolean; go: (view: View) => void; close: () => void;
+}) {
+  const [error, setError] = useState("");
   return <>
     {mobile && <button type="button" aria-label="Close navigation" className="nav-scrim" onClick={close} />}
     <aside className={"sidebar" + (mobile ? " nav-open" : "")}>
@@ -47,8 +50,14 @@ function Sidebar({ workspace, view, mobile, go, close }: { workspace: Workspace;
         </div>)}
       </nav>
       <div className="sidebar-bottom">
+        {account.organizations.length > 1 && <label className="workspace-selector"><span>Workspace</span>
+          <select value={account.current.id} onChange={event => account.select(event.target.value)}>
+            {account.organizations.map(item => <option key={item.id} value={item.id}>{item.profile.name}</option>)}
+          </select>
+        </label>}
         <button type="button" onClick={() => go("settings")} aria-current={view === "settings" ? "page" : undefined} className="sidebar-settings"><Settings2 size={17} /><span>Settings</span></button>
-        <div className="sidebar-account"><WorkspaceAvatar workspace={workspace} /><span><b>{workspace.company.name}</b><small>Demo workspace</small></span><Button variant="ghost" size="icon" aria-label="Sign out" title="Sign out" onClick={signOut}><LogOut size={16} /></Button></div>
+        <div className="sidebar-account"><WorkspaceAvatar workspace={workspace} /><span><b>{workspace.company.name}</b><small>Billing workspace</small></span><Button variant="ghost" size="icon" aria-label="Sign out" title="Sign out" onClick={() => void account.signOut().catch(cause => setError(cause.message))}><LogOut size={16} /></Button></div>
+        {error && <small className="sidebar-error" role="alert">{error}</small>}
       </div>
     </aside>
   </>;
@@ -103,8 +112,10 @@ function GlobalSearch({ workspace, open, master, start, drafts }: { workspace: W
   </div>;
 }
 
-function WorkspaceShell() {
-  const workspace = useWorkspace();
+function WorkspaceShell({ workspace, account }: { workspace: Workspace; account: WorkspaceAccount }) {
+  const documentMutation = useSaveDocument();
+  const masterMutation = useSaveMaster();
+  const companyMutation = useSaveCompany();
   const [route, setRoute] = useState(readRoute);
   const [modal, setModal] = useState<Modal | null>(null);
   const [mobile, setMobile] = useState(false);
@@ -173,76 +184,32 @@ function WorkspaceShell() {
     setModal({ type: "editor", request: { kind: doc.kind, id: doc.id } });
   }
 
-  function persistDocument(doc: BillingDocument, base?: string) {
-    const id = doc.id || crypto.randomUUID();
-    let number = doc.number;
-    updateWorkspace(current => {
-      const { documents } = current;
-      if (doc.id) {
-        const existing = documents.find(item => item.id === doc.id);
-        if (!existing) throw new Error("This document is no longer available.");
-        if (base !== undefined && base !== JSON.stringify(existing)) throw new Error("This document changed after you started the draft.");
-      }
-      const duplicate = duplicateSupplierBill(doc, documents);
-      if (duplicate) throw new Error("This supplier reference was already recorded as " + duplicate.number + ".");
-      if (!doc.id) number = nextNumber(doc.kind, documents);
-      const source = documents.find(item => item.id === doc.sourceId);
-      const quantityReturn = doc.kind === "salesReturn" || doc.kind === "purchaseReturn";
-      if (doc.sourceId && !source) throw new Error("The linked document is no longer available.");
-      if (source && doc.date < source.date) throw new Error("The date must be on or after the linked document date.");
-      if (source && doc.status !== "Void" && !suggestedActions(source, documents.filter(item => item.id !== id)).includes(doc.kind)) throw new Error("This reference is already converted or cannot be used in its current status.");
-      if (source && quantityReturn && doc.status !== "Void") {
-        for (const line of doc.lines) {
-          const original = source.lines.find(item => item.id === line.sourceLineId);
-          if (!original || line.quantity > remainingQuantity(source, original, documents, id)) throw new Error("A return quantity exceeds what remains on the source document.");
-        }
-      }
-      const children = documents.filter(item => item.sourceId === id && item.status !== "Void");
-      if (children.length && (doc.status === "Void" || (doc.status === "Draft" && doc.kind !== "quote"))) throw new Error("Void active linked documents before changing this document to " + doc.status.toLowerCase() + ".");
-      if (children.some(item => item.date < doc.date)) throw new Error("The date must be on or before the dates of linked documents.");
-      const returnedLines = children.filter(item => item.kind === "salesReturn" || item.kind === "purchaseReturn").flatMap(item => item.lines);
-      for (const sourceLineId of new Set(returnedLines.map(item => item.sourceLineId))) {
-        const line = doc.lines.find(item => item.id === sourceLineId);
-        const returned = returnedLines.filter(item => item.sourceLineId === sourceLineId);
-        const quantity = returned.reduce((sum, item) => sum + item.quantity, 0);
-        if (!line || line.quantity + 1e-8 < quantity || returned.some(item => item.price !== line.price || item.gst !== line.gst || item.discount !== line.discount)) {
-          throw new Error("Keep the rates and quantities already used in linked returns.");
-        }
-      }
-      const saved = { ...doc, id, number };
-      return { ...current, documents: doc.id ? documents.map(item => item.id === id ? saved : item) : [saved, ...documents] };
-    });
-    return { id, number };
-  }
-
-  function saveDocument(doc: BillingDocument, base?: string) {
-    const { id, number } = persistDocument(doc, base);
-    navigate({ view: route.view, id });
+  async function saveDocument(doc: BillingDocument, draftKey?: string) {
+    const saved = await documentMutation.mutateAsync({ doc, draftKey });
+    navigate({ view: route.view, id: saved.id });
     setModal(null);
-    setToast(number + " saved");
+    setToast(saved.number + " saved");
   }
 
-  function markPaidFromList(doc: BillingDocument) {
-    const { number } = persistDocument({ ...doc, status: "Paid" }, JSON.stringify(doc));
-    setToast(number + " marked paid");
+  async function markPaidFromList(doc: BillingDocument) {
+    const saved = await documentMutation.mutateAsync({ doc: { ...doc, status: "Paid" } });
+    setToast(saved.number + " marked paid");
   }
 
-  function saveMaster(item: Party | Product) {
-    updateWorkspace(current => {
-      if ("sku" in item) return { ...current, products: [item, ...current.products.filter(row => row.id !== item.id)] };
-      return { ...current, parties: [item, ...current.parties.filter(row => row.id !== item.id)] };
-    });
+  async function saveMaster(item: Party | Product) {
+    await masterMutation.mutateAsync(item);
     setModal(null);
     setToast(item.name + " saved");
   }
 
-  function saveCompany(company: Company) {
-    updateWorkspace(current => ({ ...current, company }));
+  async function saveCompany(company: Company) {
+    await companyMutation.mutateAsync(company);
     setToast("Business profile saved");
   }
 
   async function copyLink(doc: BillingDocument) {
     const url = routeUrl({ view: returnKinds.includes(doc.kind) ? "returns" : doc.kind, id: doc.id });
+    url.searchParams.set("org", account.current.id);
     try {
       await navigator.clipboard.writeText(url.href);
       setToast(doc.number + " link copied");
@@ -258,7 +225,7 @@ function WorkspaceShell() {
 
   return <div className="app-shell">
     <a href="#main" className="skip-link">Skip to workspace</a>
-    <Sidebar workspace={workspace} view={view} mobile={mobile} go={go} close={() => setMobile(false)} />
+    <Sidebar workspace={workspace} account={account} view={view} mobile={mobile} go={go} close={() => setMobile(false)} />
     <div className="workspace">
       <header className="toolbar">
         <div className="toolbar-location">
@@ -286,8 +253,8 @@ function WorkspaceShell() {
           : modal?.type === "search" ? <GlobalSearch workspace={workspace} open={open} master={editMaster} start={start} drafts={openDrafts} />
           : modal?.type === "drafts" ? <DraftPicker workspace={workspace} resume={request => setModal({ type: "editor", request })} />
           : modal?.type === "create" || modal?.type === "return" ? <CreatePicker returnsOnly={modal.type === "return"} transaction={start} master={view => editMaster({ view })} drafts={openDrafts} />
-          : detail ? <DocumentDetail key={detail.id} doc={detail} workspace={workspace} open={open} edit={() => editDocument(detail)} create={kind => start(kind, detail.id)} changeStatus={status => saveDocument({ ...detail, status }, JSON.stringify(detail))} copyLink={() => void copyLink(detail)} />
-          : <header className="dialog-heading"><div><DialogTitle>Document unavailable</DialogTitle><DialogDescription>This reference can be opened in the browser where the document was saved.</DialogDescription></div><CircleHelp size={20} /></header>}
+          : detail ? <DocumentDetail key={detail.id} doc={detail} workspace={workspace} open={open} edit={() => editDocument(detail)} create={kind => start(kind, detail.id)} changeStatus={status => saveDocument({ ...detail, status })} copyLink={() => void copyLink(detail)} />
+          : <header className="dialog-heading"><div><DialogTitle>Document unavailable</DialogTitle><DialogDescription>Check the reference and that you’re in the workspace that owns it.</DialogDescription></div><CircleHelp size={20} /></header>}
       </DialogContent>
     </Dialog>
     {toast && <div className="toast" role="status"><span><Check size={16} /></span>{toast}<Button variant="ghost" size="icon" aria-label="Dismiss notification" onClick={() => setToast("")}><X size={16} /></Button></div>}
@@ -295,5 +262,16 @@ function WorkspaceShell() {
 }
 
 export function BillingApp() {
-  return useSession() ? <WorkspaceShell /> : <Login />;
+  return <WorkspaceAuth>{account => <WorkspaceLoader account={account} />}</WorkspaceAuth>;
+}
+
+function WorkspaceLoader({ account }: { account: WorkspaceAccount }) {
+  const workspace = useWorkspace();
+  const drafts = useDraftQuery();
+  if (workspace.isError || drafts.isError) return <WorkspaceMessage title="Could not load billing data">
+    <p role="alert">{workspace.error?.message ?? drafts.error?.message}</p>
+    <Button onClick={() => { void workspace.refetch(); void drafts.refetch(); }}>Try again</Button>
+  </WorkspaceMessage>;
+  if (workspace.isPending || drafts.isPending) return <WorkspaceMessage title="Loading billing data" />;
+  return <WorkspaceShell workspace={workspace.data} account={account} />;
 }

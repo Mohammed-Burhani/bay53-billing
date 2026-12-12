@@ -4,7 +4,7 @@ import { useState } from "react";
 import { ArrowRight, Check, ChevronRight, Copy, FileText, Link2, List, Pencil, Plus, Printer, Search, Table2 } from "lucide-react";
 import { convertedDocuments, dateKey, dateLabel, kinds, lineTotals, money, relatedDocuments, returnKinds, stateNames, suggestedActions, taxRegion, totals, type BillingDocument, type Kind, type Status, type Workspace } from "@/lib/billing";
 import { documentMatches } from "@/lib/billing";
-import { setDocumentListMode, useDocumentListMode } from "@/lib/workspace";
+import { useDocumentListMode } from "@/lib/workspace";
 import { documentActionName, EmptyState, KindIcon, StatusBadge, viewNames, type View } from "./billing-ui";
 import { TotalsPanel } from "./document-editor";
 import { DocumentWorklist } from "./document-worklist";
@@ -22,13 +22,13 @@ const documentCopy: Partial<Record<View, string>> = {
 
 export function Documents({ view, workspace, open, edit, create, markPaid, copyLink }: {
   view: View; workspace: Workspace; open: (doc: BillingDocument) => void; edit: (doc: BillingDocument) => void;
-  create: (kind?: Kind, sourceId?: string) => void; markPaid: (doc: BillingDocument) => void; copyLink: (doc: BillingDocument) => void;
+  create: (kind?: Kind, sourceId?: string) => void; markPaid: (doc: BillingDocument) => Promise<void>; copyLink: (doc: BillingDocument) => void;
 }) {
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("");
   const [returnKind, setReturnKind] = useState<Kind | "">("");
   const [actionError, setActionError] = useState("");
-  const mode = useDocumentListMode();
+  const { mode, setMode, error: listError } = useDocumentListMode();
   const today = dateKey();
   const kindsInView: Kind[] = view === "activity" ? Object.keys(kinds) as Kind[] : view === "returns" ? returnKind ? [returnKind] : returnKinds : [view as Kind];
   const defaultKind = view === "returns" ? returnKind || undefined : view === "activity" ? undefined : view as Kind;
@@ -37,10 +37,10 @@ export function Documents({ view, workspace, open, edit, create, markPaid, copyL
     .filter(doc => documentMatches(doc, query))
     .sort((a, b) => b.date.localeCompare(a.date) || b.number.localeCompare(a.number, undefined, { numeric: true }));
 
-  function markPaidInList(doc: BillingDocument) {
+  async function markPaidInList(doc: BillingDocument) {
     setActionError("");
     try {
-      markPaid(doc);
+      await markPaid(doc);
     } catch (error) {
       setActionError(error instanceof Error ? error.message : "Could not update " + doc.number + ".");
     }
@@ -63,12 +63,13 @@ export function Documents({ view, workspace, open, edit, create, markPaid, copyL
         <div className="document-view-controls">
           <span className="result-count">{rows.length} {rows.length === 1 ? "document" : "documents"}</span>
           <div className="document-view-switch" role="group" aria-label="Document view">
-            <Button variant="ghost" size="sm" type="button" aria-pressed={mode === "worklist"} onClick={() => setDocumentListMode("worklist")}><List size={15} /> Worklist</Button>
-            <Button variant="ghost" size="sm" type="button" aria-pressed={mode === "table"} onClick={() => setDocumentListMode("table")}><Table2 size={15} /> Table</Button>
+            <Button variant="ghost" size="sm" type="button" aria-pressed={mode === "worklist"} onClick={() => setMode("worklist")}><List size={15} /> Worklist</Button>
+            <Button variant="ghost" size="sm" type="button" aria-pressed={mode === "table"} onClick={() => setMode("table")}><Table2 size={15} /> Table</Button>
           </div>
         </div>
       </header>
       {actionError && <p className="worklist-error form-error" role="alert">{actionError}</p>}
+      {listError && <p className="worklist-error form-error" role="alert">Could not save the selected view. Try again.</p>}
       {rows.length ? mode === "worklist" ? <DocumentWorklist rows={rows} documents={workspace.documents} today={today}
         actions={{ open, edit, createFrom: create, markPaid: markPaidInList, copyLink }} /> : <div className="table-scroll"><table className="data-table">
         <thead><tr><th>Document</th><th>Party</th><th>Date</th><th>Status</th><th className="align-right">Amount</th><th><span className="sr-only">Actions</span></th></tr></thead>
@@ -84,13 +85,26 @@ export function Documents({ view, workspace, open, edit, create, markPaid, copyL
 
 export function DocumentDetail({ doc, workspace, open, edit, create, changeStatus, copyLink }: {
   doc: BillingDocument; workspace: Workspace; open: (doc: BillingDocument) => void; edit: () => void;
-  create: (kind: Kind) => void; changeStatus: (status: Status) => void; copyLink: () => void;
+  create: (kind: Kind) => void; changeStatus: (status: Status) => Promise<void>; copyLink: () => void;
 }) {
   const related = relatedDocuments(doc, workspace.documents);
   const source = related.find(item => item.id === doc.sourceId);
   const actions = suggestedActions(doc, workspace.documents);
   const converted = convertedDocuments(doc, workspace.documents).length > 0;
   const [error, setError] = useState("");
+  const [paying, setPaying] = useState(false);
+
+  async function markPaid() {
+    setPaying(true);
+    setError("");
+    try {
+      await changeStatus("Paid");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not update the status.");
+    } finally {
+      setPaying(false);
+    }
+  }
 
   return <div className="detail-document">
     <header className="dialog-heading detail-heading">
@@ -101,7 +115,7 @@ export function DocumentDetail({ doc, workspace, open, edit, create, changeStatu
       <Button variant="outline" size="sm" onClick={edit}><Pencil size={15} /> Edit</Button>
       <Button variant="outline" size="sm" onClick={() => window.print()}><Printer size={15} /> Print / PDF</Button>
       <Button variant="outline" size="sm" onClick={copyLink}><Copy size={15} /> Copy reference link</Button>
-      {doc.status === "Unpaid" && <Button size="sm" onClick={() => { try { changeStatus("Paid"); } catch (error) { setError(error instanceof Error ? error.message : "Could not update the status."); } }}><Check size={16} /> Mark paid</Button>}
+      {doc.status === "Unpaid" && <Button size="sm" disabled={paying} onClick={() => void markPaid()}><Check size={16} /> {paying ? "Saving…" : "Mark paid"}</Button>}
     </div>
     <div className="detail-body">
       {error && <p className="form-error" role="alert">{error}</p>}

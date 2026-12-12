@@ -18,6 +18,7 @@ export type Line = { id: string; productId: string; name: string; hsn: string; u
 export type Company = { name: string; gstin: string; state: string; address: string };
 export type BillingDocument = {
   id: string; number: string; kind: Kind; party: Party; company: Company; date: string; due: string;
+  revision?: number;
   status: Status; place: string; taxMode: "exclusive" | "inclusive"; lines: Line[];
   reference: string; sourceId?: string; notes: string;
 };
@@ -104,11 +105,6 @@ export function totals(doc: Pick<BillingDocument, "lines" | "kind" | "company" |
       igst: sum.igst + amount.igst, total: sum.total + amount.total,
     };
   }, { taxable: 0, tax: 0, cgst: 0, sgst: 0, utgst: 0, igst: 0, total: 0 });
-}
-
-export function nextNumber(kind: Kind, documents: BillingDocument[]) {
-  const max = documents.filter(doc => doc.kind === kind).reduce((last, doc) => Math.max(last, Number(doc.number.split("-").at(-1)) || 0), 1000);
-  return kinds[kind].prefix + "-" + String(max + 1);
 }
 
 export function relatedDocuments(doc: BillingDocument, documents: BillingDocument[]) {
