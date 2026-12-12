@@ -19,12 +19,16 @@ A workspace starts empty. Earlier browser-only prototype records need a separate
 
 ## Billing workflow
 
-1. Set the business details in **Settings** and add customers, suppliers, and products.
-2. Create a quotation. Choose a party, add items, and review the place of supply and live GST total. Returning parties can reuse rates from recent transactions.
+1. Set the business details in **Settings** and add customers, suppliers, and products. Keep billing and shipping addresses on the customer record. Give each distinguishable model or variant a unique SKU and fill in the category, brand, size, color, and material as needed.
+2. Create a quotation or invoice and choose the customer using the searchable picker. Select **Add item** to find products by name, SKU, HSN, or classification. Use the arrow keys and Enter to add a result. Expand an item’s options to edit HSN, GST or discount, or to duplicate the line.
 3. Convert the quotation to a sale or invoice, then follow the linked documents in either direction. The database assigns numbers when saving. Use **Mark paid** to record full payment or **Print / PDF** to save a printable copy.
 4. Use the original invoice or purchase to start a linked return. The database checks remaining quantities, keeps tax settings and original rates, and checks duplicate supplier references even if somebody posts another bill first.
-5. Use **Ctrl+K** or **⌘K** for global search, quick create, and unfinished drafts. The transaction registers offer a date-grouped **Worklist** and **Table** with shared filters.
+5. Use **Ctrl+K** or **⌘K** for global search, quick create, and unfinished drafts. Transaction registers offer a date-grouped **Worklist** and **Table** with shared filters. Directory listings, transaction registers, and editor pickers search and paginate in Supabase.
 6. Use **GST reports** to review the monthly GST register, GSTR-1, GSTR-3B, and HSN/SAC working summaries and export a CSV.
+
+Set the product rate per base unit. Add alternate units by specifying how many base units each contains. For example, when the base unit is `pcs` and the conversion is `1 box = 12 pcs`, selecting `box` multiplies the rate by 12. You can bill in boxes and pieces on separate lines and override the rate on either line. Linked returns use the original billing unit.
+
+Invoices display and print the saved billing and shipping addresses. Changing a master record preserves the addresses on issued documents. For an older invoice with a blank address, edit it and choose **Use saved billing address**, or enter the address directly, then save.
 
 ## Data and access
 

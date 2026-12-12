@@ -8,26 +8,28 @@ import type { BillingDocument, Company, Party, Product, Workspace } from "./bill
 export type EditorDraft = { key: string; doc: BillingDocument; updatedAt: number };
 export type DocumentListMode = "worklist" | "table";
 export type Organization = { id: string; profile: Company };
-type Scope = { client: SupabaseClient; organizationId: string; userId: string };
+export type Scope = { client: SupabaseClient; organizationId: string; userId: string };
 
 const WorkspaceContext = createContext<Scope | null>(null);
 export function WorkspaceScope({ value, children }: { value: Scope; children: ReactNode }) {
   return createElement(WorkspaceContext.Provider, { value }, children);
 }
 
-function useScope() {
+export function useScope() {
   const scope = useContext(WorkspaceContext);
   if (!scope) throw new Error("Select a billing workspace.");
   return scope;
 }
 
 const orgKey = (userId: string) => ["billing", userId, "organizations"] as const;
-const workspaceKey = (scope: Scope) => ["billing", scope.userId, scope.organizationId, "workspace"] as const;
+export const dataKey = (scope: Scope) => ["billing", scope.userId, scope.organizationId, "data"] as const;
+const workspaceKey = (scope: Scope) => [...dataKey(scope), "workspace"] as const;
+export const documentKey = (scope: Scope, id?: string) => [...dataKey(scope), "document", id] as const;
 const draftsKey = (scope: Scope) => ["billing", scope.userId, scope.organizationId, "drafts"] as const;
 const layoutKey = (scope: Scope) => ["billing", scope.userId, scope.organizationId, "list-view"] as const;
 const writeScope = (scope: Scope) => ({ id: "billing:" + scope.userId + ":" + scope.organizationId });
 
-function checked<T>(result: { data: T | null; error: { message: string } | null }): T {
+export function checked<T>(result: { data: T | null; error: { message: string } | null }): T {
   if (result.error) throw new Error(result.error.message);
   return result.data as T;
 }
@@ -48,30 +50,14 @@ export function useCreateOrganization(client: SupabaseClient, userId: string) {
   });
 }
 
-async function readWorkspaceRows<T>(scope: Scope, table: "billing_parties" | "billing_products" | "billing_documents", signal: AbortSignal) {
-  const rows: T[] = [];
-  const pageSize = 400;
-  for (let offset = 0; ; offset += pageSize) {
-    const records = checked<{ data: T }[]>(await scope.client.from(table).select("data")
-      .eq("organization_id", scope.organizationId).order("id").range(offset, offset + pageSize - 1).abortSignal(signal));
-    rows.push(...records.map(record => record.data));
-    if (records.length < pageSize) return rows;
-  }
-}
-
 export function useWorkspace() {
   const scope = useScope();
   return useQuery({
     queryKey: workspaceKey(scope),
     queryFn: async ({ signal }): Promise<Workspace> => {
-      const [organization, parties, products, documents] = await Promise.all([
-        scope.client.from("billing_organizations").select("profile").eq("id", scope.organizationId).abortSignal(signal).single(),
-        readWorkspaceRows<Party>(scope, "billing_parties", signal),
-        readWorkspaceRows<Product>(scope, "billing_products", signal),
-        readWorkspaceRows<BillingDocument>(scope, "billing_documents", signal),
-      ]);
-      const { profile } = checked<{ profile: Company }>(organization);
-      return { company: profile, parties, products, documents };
+      const { profile } = checked<{ profile: Company }>(await scope.client.from("billing_organizations")
+        .select("profile").eq("id", scope.organizationId).abortSignal(signal).single());
+      return { company: profile, parties: [], products: [], documents: [] };
     },
   });
 }
@@ -137,13 +123,14 @@ export function useSaveDocument() {
       p_revision: doc.revision ?? null, p_draft_key: draftKey ?? null,
     })),
     onSuccess: (saved, { draftKey }) => {
-      cache.setQueryData<Workspace>(workspaceKey(scope), current => current && ({
-        ...current, documents: [saved, ...current.documents.filter(item => item.id !== saved.id)],
+      cache.setQueryData<{ doc: BillingDocument; related: BillingDocument[] }>(documentKey(scope, saved.id), current => ({
+        doc: saved, related: current?.related ?? [],
       }));
       if (draftKey) cache.setQueryData<EditorDraft[]>(draftsKey(scope), current => (current ?? []).filter(item => item.key !== draftKey));
-      void cache.invalidateQueries({ queryKey: workspaceKey(scope) });
+      void cache.invalidateQueries({ queryKey: dataKey(scope) });
       void cache.invalidateQueries({ queryKey: draftsKey(scope) });
     },
+    onError: () => cache.invalidateQueries({ queryKey: dataKey(scope) }),
   });
 }
 
@@ -153,9 +140,11 @@ export function useSaveMaster() {
   return useMutation({
     mutationFn: async (item: Party | Product) => {
       const table = "sku" in item ? "billing_products" : "billing_parties";
-      checked(await scope.client.from(table).upsert({ organization_id: scope.organizationId, id: item.id, data: item }, { onConflict: "organization_id,id" }));
+      const result = await scope.client.from(table).upsert({ organization_id: scope.organizationId, id: item.id, data: item }, { onConflict: "organization_id,id" });
+      if ("sku" in item && result.error?.code === "23505") throw new Error("This SKU is already used by another product.");
+      checked(result);
     },
-    onSuccess: () => cache.invalidateQueries({ queryKey: workspaceKey(scope) }),
+    onSuccess: () => cache.invalidateQueries({ queryKey: dataKey(scope) }),
   });
 }
 

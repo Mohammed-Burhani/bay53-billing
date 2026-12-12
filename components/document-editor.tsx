@@ -1,20 +1,22 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { ArrowRight, Check, CircleHelp, History, Link2, Plus, Save, TriangleAlert, Trash2 } from "lucide-react";
+import { ArrowRight, Check, ChevronDown, CircleHelp, Link2, MapPin, Plus, Save, TriangleAlert } from "lucide-react";
 import {
-  dateKey, duplicateSupplierBill, initialStatus, isInward, kinds, lineFromProduct, lineTotals, money, partyRole,
-  recentPartyItems, remainingQuantity, shiftedDate, stateNames, statusOptions, suggestedActions, taxRegion, totals,
-  type BillingDocument, type Kind, type Line, type Workspace,
+  dateKey, initialStatus, isInward, kinds, lineFromProduct, money, partyRole,
+  recentPartyItems, remainingQuantity, shiftedDate, stateNames, statusOptions, taxRegion, totals,
+  type BillingDocument, type Kind, type Party, type Product, type Workspace,
 } from "@/lib/billing";
+import { useDirectoryRecord, useDocumentContext, useDocumentPage, useLoadDocument, useLookupQuery, useProductsById, useSupplierDuplicate } from "@/lib/billing-queries";
 import { useEditorDrafts, useRemoveDraft, useStoreDraft } from "@/lib/workspace";
 import { KindIcon } from "./billing-ui";
+import { PartyLookup, SourceLookup } from "./billing-lookup";
+import { EditorLines } from "./editor-lines";
 import { Button } from "./ui/button";
 import { DialogDescription, DialogTitle } from "./ui/dialog";
 
 export type EditorRequest = { kind: Kind; id?: string; sourceId?: string; draftKey?: string };
 
-const emptyLine = (): Line => ({ id: crypto.randomUUID(), productId: "", name: "", hsn: "", unit: "pcs", quantity: 1, price: 0, discount: 0, gst: 18 });
 const isQuantityReturn = (kind: Kind) => kind === "salesReturn" || kind === "purchaseReturn";
 
 function makeDraft(workspace: Workspace, request: EditorRequest): BillingDocument {
@@ -33,8 +35,10 @@ function makeDraft(workspace: Workspace, request: EditorRequest): BillingDocumen
     id: "", number: "", kind, company, party, date,
     due: ["invoice", "quote", "purchase"].includes(kind) ? shiftedDate(date, 14) : "",
     status: initialStatus(kind), place: source?.place ?? company.state, taxMode: source?.taxMode ?? "exclusive",
-    lines: sourceLines ?? [emptyLine()], reference: source && (kind === "invoice" || kind === "sale") ? source.reference : "",
-    sourceId: source?.id, notes: "",
+    lines: sourceLines ?? [], reference: source && (kind === "invoice" || kind === "sale") ? source.reference : "",
+    sourceId: source?.id, sourceNumber: source?.number, notes: "",
+    billingAddress: source?.billingAddress ?? source?.party.address,
+    shippingAddress: source?.shippingAddress ?? source?.party.shippingAddress,
   };
 }
 
@@ -60,10 +64,23 @@ function StateField({ value, onChange }: { value: string; onChange: (value: stri
 
 export { StateField };
 
-export function DocumentEditor({ workspace, request, onSave, onCancel, onOpen }: {
+type EditorProps = {
   workspace: Workspace; request: EditorRequest; onSave: (doc: BillingDocument, draftKey: string) => Promise<void>;
   onCancel: () => void; onOpen: (doc: BillingDocument) => void;
-}) {
+};
+
+export function DocumentEditor(props: EditorProps) {
+  const id = props.request.id ?? props.request.sourceId;
+  const context = useDocumentContext(id);
+  if (id && (context.isPending || context.isError || !context.data)) {
+    return <header className="dialog-heading"><div><DialogTitle>{context.isPending ? "Loading document" : "Document unavailable"}</DialogTitle>
+      <DialogDescription>{context.error?.message ?? (context.isPending ? "Opening the linked record." : "Check the document reference and workspace.")}</DialogDescription></div></header>;
+  }
+  const documents = context.data ? [context.data.doc, ...context.data.related] : [];
+  return <DocumentEditorForm {...props} workspace={{ ...props.workspace, documents }} />;
+}
+
+function DocumentEditorForm({ workspace, request, onSave, onCancel, onOpen }: EditorProps) {
   const drafts = useEditorDrafts();
   const { mutateAsync: storeDraft } = useStoreDraft();
   const { mutateAsync: removeDraft } = useRemoveDraft();
@@ -76,16 +93,30 @@ export function DocumentEditor({ workspace, request, onSave, onCancel, onOpen }:
   const [draftState, setDraftState] = useState<"empty" | "saving" | "saved" | "unavailable">(initial.saved ? "saved" : "empty");
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [picker, setPicker] = useState<"party" | "source" | null>(null);
+  const [shipping, setShipping] = useState(false);
+  const [readingSource, setReadingSource] = useState(false);
   const scheduled = useRef<{ timer: number; draft: { key: string; doc: BillingDocument } } | null>(null);
   const generation = useRef(0);
-  const source = workspace.documents.find(item => item.id === doc.sourceId);
+  const sourceContext = useDocumentContext(doc.sourceId);
+  const loadSource = useLoadDocument();
+  const source = sourceContext.data?.doc ?? workspace.documents.find(item => item.id === doc.sourceId);
+  const related = sourceContext.data?.related ?? workspace.documents;
   const linkedReturn = !!source && isQuantityReturn(doc.kind);
-  const sourceChoices = workspace.documents.filter(item => suggestedActions(item, workspace.documents).includes(doc.kind));
-  const parties = workspace.parties.filter(party => party.role === partyRole(doc.kind));
   const taxLabel = taxRegion(doc) === doc.place ? (["04", "26", "31", "35", "38"].includes(doc.place) ? "CGST + UTGST" : "CGST + SGST") : "IGST";
   const hasDue = ["invoice", "quote", "purchase"].includes(doc.kind);
-  const duplicate = duplicateSupplierBill(doc, workspace.documents);
-  const suggestions = doc.party.id && !source && ["quote", "sale", "invoice", "purchase"].includes(doc.kind) ? recentPartyItems(doc, workspace) : [];
+  const reference = useLookupQuery(doc.reference);
+  const duplicate = useSupplierDuplicate(doc.party.id, doc.date, reference, doc.id, doc.kind === "purchase" && doc.status !== "Void").data;
+  const showHistory = !!doc.party.id && !doc.sourceId && ["quote", "sale", "invoice", "purchase"].includes(doc.kind);
+  const history = useDocumentPage({ kinds: doc.kind === "purchase" ? ["purchase"] : ["invoice", "sale"], size: 12,
+    partyId: doc.party.id, before: doc.date, history: true, enabled: showHistory });
+  const priorDocuments = showHistory && !history.isPlaceholderData ? history.data?.rows ?? [] : [];
+  const knownIds = [...new Set(priorDocuments.flatMap(item => item.lines.map(line => line.productId)).filter(Boolean))].slice(0, 60);
+  const priorProducts = useProductsById(knownIds).data ?? [];
+  const suggestions = showHistory ? recentPartyItems(doc, { ...workspace, documents: priorDocuments, products: priorProducts }) : [];
+  const billAddress = doc.billingAddress ?? doc.party.address;
+  const shipAddress = doc.shippingAddress ?? doc.party.shippingAddress ?? "";
+  const savedParty = useDirectoryRecord(isInward(doc.kind) ? "suppliers" : "customers", billAddress ? undefined : doc.party.id).data;
   const current = workspace.documents.find(item => item.id === doc.id);
   const changedElsewhere = !!doc.id && (!current || current.revision !== doc.revision);
 
@@ -128,24 +159,34 @@ export function DocumentEditor({ workspace, request, onSave, onCancel, onOpen }:
     changeDoc({ ...doc, [key]: value });
   }
 
-  function lineField<K extends keyof Line>(id: string, key: K, value: Line[K]) {
-    field("lines", doc.lines.map(line => line.id === id ? { ...line, [key]: value } : line));
+  function pickParty(party: Party) {
+    if (party.id !== doc.party.id) changeDoc({ ...doc, party, place: isInward(doc.kind) ? doc.company.state : party.state,
+      billingAddress: party.address, shippingAddress: party.shippingAddress ?? "" });
+    setPicker(null);
   }
 
-  function pickParty(id: string) {
-    const party = parties.find(item => item.id === id);
-    if (!party) {
-      field("party", { id: "", role: partyRole(doc.kind), name: "", gstin: "", state: "", email: "", phone: "", address: "" });
-      return;
+  async function pickSource(selected: BillingDocument) {
+    if (readingSource) return;
+    setReadingSource(true);
+    setError("");
+    try {
+      const context = await loadSource(selected.id);
+      if (!context) throw new Error("This source document is unavailable.");
+      changeDoc(makeDraft({ ...workspace, documents: [context.doc, ...context.related] }, { kind: doc.kind, sourceId: selected.id }));
+      setPicker(null);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not open the source document.");
+    } finally {
+      setReadingSource(false);
     }
-    changeDoc({ ...doc, party, place: isInward(doc.kind) ? doc.company.state : party.state });
   }
 
-  function addProduct(id: string, price?: number) {
-    const product = workspace.products.find(item => item.id === id);
-    if (!product) return;
+  function addProduct(product: Product, price?: number) {
     const line = lineFromProduct(product);
-    if (price !== undefined) line.price = price;
+    if (price !== undefined) {
+      line.price = price;
+      line.basePrice = price;
+    }
     const replaceBlank = doc.lines.length === 1 && !doc.lines[0].name.trim();
     field("lines", replaceBlank ? [line] : [...doc.lines, line]);
   }
@@ -167,7 +208,7 @@ export function DocumentEditor({ workspace, request, onSave, onCancel, onOpen }:
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError("");
-    if (submitting || duplicate || changedElsewhere) return;
+    if (submitting || duplicate || changedElsewhere || readingSource) return;
     if (!doc.party.id) return setError("Select a " + partyRole(doc.kind) + " before saving.");
     if (doc.due && doc.due < doc.date) return setError("The due date must be on or after the document date.");
     if (source && source.date > doc.date) return setError("The document date must be on or after the linked document date.");
@@ -191,61 +232,39 @@ export function DocumentEditor({ workspace, request, onSave, onCancel, onOpen }:
         <DialogDescription>{doc.number || "Number assigned on save"}{source ? " · Linked to " + source.number : " · GST calculated as you type"}</DialogDescription>
       </div></header>
       <form className="editor-form" onSubmit={submit}>
-        <fieldset className="editor-body" disabled={submitting}>
+        <fieldset className="editor-body" disabled={submitting || readingSource}>
           <div className="editor-main">
             {changedElsewhere && <div className="editor-warning" role="alert"><TriangleAlert size={17} /><span>This document changed after you started the draft. Discard this draft before editing the current version.</span></div>}
             {source && <div className="source-banner"><Link2 size={17} /><span>Linked to <b>{source.number}</b> · {source.party.name}</span></div>}
-            {!source && !request.id && sourceChoices.length > 0 && doc.kind !== "quote" && <label className="field reference-picker">Start from an existing document
-              <select value="" onChange={event => { if (event.target.value) changeDoc(makeDraft(workspace, { kind: doc.kind, sourceId: event.target.value })); }}>
-                <option value="">Select a reference (optional)</option>
-                {sourceChoices.map(item => <option key={item.id} value={item.id}>{item.number} · {item.party.name}</option>)}
-              </select></label>}
+            {!doc.sourceId && !request.id && doc.kind !== "quote" && <div className="editor-lookup-slot"><Button type="button" size="sm" variant="outline" aria-expanded={picker === "source"}
+              onClick={() => setPicker(picker === "source" ? null : "source")}><Link2 size={16} /> Start from an existing document</Button>
+              {picker === "source" && <SourceLookup target={doc.kind} select={item => void pickSource(item)} close={() => setPicker(null)} />}</div>}
             <section className="editor-section"><h3>Document details</h3>
               <div className="editor-fields">
-                <label className="field">{isInward(doc.kind) ? "Supplier" : "Customer"}<select required disabled={!!source} value={doc.party.id} onChange={event => pickParty(event.target.value)}>
-                  <option value="">Select a {partyRole(doc.kind)}</option>{parties.map(party => <option key={party.id} value={party.id}>{party.name}</option>)}
-                </select></label>
+                <div className="field"><span>{isInward(doc.kind) ? "Supplier" : "Customer"}</span><Button type="button" variant="outline" className="party-select"
+                  disabled={!!doc.sourceId} aria-expanded={picker === "party"} onClick={() => setPicker(picker === "party" ? null : "party")}><span>{doc.party.name || "Find a " + partyRole(doc.kind)}</span><ChevronDown size={15} /></Button></div>
                 <label className="field">Place of supply{linkedReturn ? <input readOnly value={stateNames[doc.place]} /> : <StateField value={doc.place} onChange={value => field("place", value)} />}</label>
                 <label className="field">Date<input type="date" required value={doc.date} onChange={event => field("date", event.target.value)} /></label>
                 {hasDue && <label className="field">Due / valid until<input type="date" min={doc.date} value={doc.due} onChange={event => field("due", event.target.value)} /></label>}
                 <label className="field">Status<select value={doc.status} onChange={event => field("status", event.target.value as BillingDocument["status"])}>{statusOptions(doc.kind).map(item => <option key={item}>{item}</option>)}</select></label>
                 <label className="field">External reference<input placeholder="PO number, supplier bill…" value={doc.reference} maxLength={60} aria-invalid={!!duplicate} aria-describedby={duplicate ? "duplicate-bill" : undefined} onChange={event => field("reference", event.target.value)} /></label>
               </div>
+              {picker === "party" && <div className="editor-lookup-slot"><PartyLookup role={partyRole(doc.kind)} select={pickParty} close={() => setPicker(null)} /></div>}
               {duplicate && <div className="editor-warning duplicate-warning" role="status" id="duplicate-bill"><TriangleAlert size={17} /><span>This supplier reference was already recorded this financial year.</span><Button variant="outline" size="sm" type="button" onClick={() => onOpen(duplicate)}>Open {duplicate.number}</Button></div>}
             </section>
 
-            <section className="editor-section">
-              <div className="line-heading"><h3>Line items</h3>{!linkedReturn && <select aria-label="Add product from master" value="" onChange={event => addProduct(event.target.value)}><option value="">+ Add product</option>{workspace.products.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select>}</div>
-              {suggestions.length > 0 && <div className="item-history">
-                <h4><History size={15} /> Recent items for this {partyRole(doc.kind)}</h4>
-                <ul>{suggestions.map(({ product, reference, price }) => <li key={product.id}>
-                  <button type="button" onClick={() => addProduct(product.id, price)} aria-label={"Add " + product.name + " at " + money(price)}>
-                    <span><b>{product.name}</b><small>{money(price)} unit rate · {reference}</small></span><Plus size={16} />
-                  </button>
-                </li>)}</ul>
-                <p>Previous unit rates use the current product GST and your price setting.</p>
-              </div>}
-              <div className="line-list">
-                {doc.lines.map((line, index) => {
-                  const sourceLine = source?.lines.find(item => item.id === line.sourceLineId);
-                  const max = linkedReturn && sourceLine ? remainingQuantity(source, sourceLine, workspace.documents, doc.id) : 999999999;
-                  const label = "Item " + (index + 1);
-                  return <div className="editor-line" key={line.id}>
-                    <div className="editor-line-top"><span className="line-count">{String(index + 1).padStart(2, "0")}</span><input required aria-label={label + " name"} placeholder="Item or service name" value={line.name} readOnly={linkedReturn} onChange={event => lineField(line.id, "name", event.target.value)} /><Button type="button" variant="ghost" size="icon" aria-label={"Remove " + label.toLowerCase()} onClick={() => field("lines", doc.lines.filter(item => item.id !== line.id))}><Trash2 size={15} /></Button></div>
-                    <div className="editor-line-fields">
-                      <label>HSN / SAC<input value={line.hsn} readOnly={linkedReturn} placeholder="—" onChange={event => lineField(line.id, "hsn", event.target.value)} /></label>
-                      <label>Qty<input type="number" min=".001" step=".001" max={max} required value={line.quantity || ""} onChange={event => lineField(line.id, "quantity", event.target.valueAsNumber || 0)} /></label>
-                      <label>Rate (₹)<input type="number" min="0" step=".01" max="999999999" readOnly={linkedReturn} required value={line.price} onChange={event => lineField(line.id, "price", event.target.valueAsNumber || 0)} /></label>
-                      <label>Disc. %<input type="number" min="0" max="100" step=".01" readOnly={linkedReturn} value={line.discount} onChange={event => lineField(line.id, "discount", event.target.valueAsNumber || 0)} /></label>
-                      <label>GST %<input type="number" min="0" max="100" step=".01" readOnly={linkedReturn} value={line.gst} onChange={event => lineField(line.id, "gst", event.target.valueAsNumber || 0)} /></label>
-                      <div className="line-amount"><span>Amount</span><b>{money(lineTotals(line, taxRegion(doc), doc.place, doc.taxMode).total)}</b></div>
-                    </div>
-                  </div>;
-                })}
+            {doc.party.id && <section className="editor-section editor-addresses">
+              <h3><MapPin size={16} /> Billing and shipping</h3>
+              <div className="editor-fields">
+                <label className="field">Billing address<textarea rows={2} maxLength={1000} value={billAddress} onChange={event => field("billingAddress", event.target.value)} placeholder="Billing address shown on this document" /></label>
+                {!isInward(doc.kind) && (shipping || shipAddress ?
+                  <label className="field">Shipping address<textarea rows={2} maxLength={1000} value={shipAddress} onChange={event => field("shippingAddress", event.target.value)} placeholder="If different from billing" /></label> :
+                  <Button variant="ghost" size="sm" className="add-shipping" type="button" onClick={() => setShipping(true)}><Plus size={15} /> Add shipping address</Button>)}
+                {!billAddress && savedParty && "address" in savedParty && savedParty.address && <Button type="button" variant="outline" size="sm" onClick={() => field("billingAddress", savedParty.address)}>Use saved billing address</Button>}
               </div>
-              {!linkedReturn && <Button variant="outline" size="sm" type="button" onClick={() => field("lines", [...doc.lines, emptyLine()])}><Plus size={15} /> Add custom item</Button>}
-              {!doc.lines.length && linkedReturn && <p className="form-error">No eligible items remain on this document.</p>}
-            </section>
+            </section>}
+
+            <EditorLines doc={doc} source={source} documents={related} locked={linkedReturn} suggestions={suggestions} addProduct={addProduct} setLines={lines => field("lines", lines)} />
 
             <label className="field">Notes<textarea rows={2} placeholder="Payment terms, return reason, or delivery details" value={doc.notes} onChange={event => field("notes", event.target.value)} /></label>
           </div>

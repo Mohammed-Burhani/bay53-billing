@@ -2,13 +2,14 @@
 
 import { useState } from "react";
 import { ArrowRight, Check, ChevronRight, Copy, FileText, Link2, List, Pencil, Plus, Printer, Search, Table2 } from "lucide-react";
-import { convertedDocuments, dateKey, dateLabel, kinds, lineTotals, money, relatedDocuments, returnKinds, stateNames, suggestedActions, taxRegion, totals, type BillingDocument, type Kind, type Status, type Workspace } from "@/lib/billing";
-import { documentMatches } from "@/lib/billing";
+import { classificationLabel, convertedDocuments, dateKey, dateLabel, kinds, lineTotals, money, relatedDocuments, returnKinds, stateNames, suggestedActions, taxRegion, totals, type BillingDocument, type Kind, type Status, type Workspace } from "@/lib/billing";
+import { registerPageSize, useDocumentPage, useLookupQuery } from "@/lib/billing-queries";
 import { useDocumentListMode } from "@/lib/workspace";
 import { documentActionName, EmptyState, KindIcon, StatusBadge, viewNames, type View } from "./billing-ui";
 import { TotalsPanel } from "./document-editor";
 import { DocumentWorklist } from "./document-worklist";
 import { Button } from "./ui/button";
+import { Pagination } from "./billing-lookup";
 import { DialogDescription, DialogTitle } from "./ui/dialog";
 
 const documentCopy: Partial<Record<View, string>> = {
@@ -20,22 +21,24 @@ const documentCopy: Partial<Record<View, string>> = {
   returns: "Record returns of goods and adjustments to existing bills.",
 };
 
-export function Documents({ view, workspace, open, edit, create, markPaid, copyLink }: {
-  view: View; workspace: Workspace; open: (doc: BillingDocument) => void; edit: (doc: BillingDocument) => void;
+export function Documents({ view, open, edit, create, markPaid, copyLink }: {
+  view: View; open: (doc: BillingDocument) => void; edit: (doc: BillingDocument) => void;
   create: (kind?: Kind, sourceId?: string) => void; markPaid: (doc: BillingDocument) => Promise<void>; copyLink: (doc: BillingDocument) => void;
 }) {
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("");
+  const [page, setPage] = useState(0);
   const [returnKind, setReturnKind] = useState<Kind | "">("");
   const [actionError, setActionError] = useState("");
   const { mode, setMode, error: listError } = useDocumentListMode();
   const today = dateKey();
   const kindsInView: Kind[] = view === "activity" ? Object.keys(kinds) as Kind[] : view === "returns" ? returnKind ? [returnKind] : returnKinds : [view as Kind];
   const defaultKind = view === "returns" ? returnKind || undefined : view === "activity" ? undefined : view as Kind;
-  const rows = workspace.documents.filter(doc => kindsInView.includes(doc.kind))
-    .filter(doc => !status || (status === "Converted" ? convertedDocuments(doc, workspace.documents).length > 0 : status === "Overdue" ? doc.status === "Unpaid" && doc.due && doc.due < today : doc.status === status))
-    .filter(doc => documentMatches(doc, query))
-    .sort((a, b) => b.date.localeCompare(a.date) || b.number.localeCompare(a.number, undefined, { numeric: true }));
+  const term = useLookupQuery(query);
+  const records = useDocumentPage({ kinds: kindsInView, query: term, status, page });
+  const rows = records.data?.rows ?? [];
+  const documents = [...rows, ...(records.data?.related ?? []).filter(item => !rows.some(row => row.id === item.id))];
+  const busy = records.isPending || records.isPlaceholderData;
 
   async function markPaidInList(doc: BillingDocument) {
     setActionError("");
@@ -51,17 +54,17 @@ export function Documents({ view, workspace, open, edit, create, markPaid, copyL
       <Button variant="default" onClick={() => create(defaultKind)}><Plus size={17} />{defaultKind ? "New " + kinds[defaultKind].name.toLowerCase() : view === "returns" ? "New return or note" : "Create transaction"}</Button>
     </header>
     {view === "returns" && <div className="filter-tabs" aria-label="Return type">
-      <button type="button" aria-pressed={!returnKind} onClick={() => setReturnKind("")}>All returns & notes</button>
-      {returnKinds.map(kind => <button key={kind} type="button" aria-pressed={returnKind === kind} onClick={() => setReturnKind(kind)}>{kinds[kind].plural}</button>)}
+      <button type="button" aria-pressed={!returnKind} onClick={() => { setReturnKind(""); setPage(0); }}>All returns & notes</button>
+      {returnKinds.map(kind => <button key={kind} type="button" aria-pressed={returnKind === kind} onClick={() => { setReturnKind(kind); setPage(0); }}>{kinds[kind].plural}</button>)}
     </div>}
-    <section className="panel">
+    <section className="panel" aria-busy={busy}>
       <header className="list-toolbar transaction-toolbar">
-        <label className="list-search"><Search size={17} /><input aria-label="Filter transactions" placeholder="Find by number, party, or reference" value={query} onChange={event => setQuery(event.target.value)} /></label>
-        <select aria-label="Filter by status" value={status} onChange={event => setStatus(event.target.value)}>
+        <label className="list-search"><Search size={17} /><input type="search" aria-label="Filter transactions" placeholder="Number, party, reference, or item" value={query} onChange={event => { setQuery(event.target.value); setPage(0); }} /></label>
+        <select aria-label="Filter by status" value={status} onChange={event => { setStatus(event.target.value); setPage(0); }}>
           <option value="">All statuses</option>{["Draft", "Sent", "Accepted", "Unpaid", "Overdue", "Paid", "Completed", "Recorded", "Converted", "Void"].map(item => <option key={item}>{item}</option>)}
         </select>
         <div className="document-view-controls">
-          <span className="result-count">{rows.length} {rows.length === 1 ? "document" : "documents"}</span>
+          <span className="result-count">{records.data?.total ?? 0} documents</span>
           <div className="document-view-switch" role="group" aria-label="Document view">
             <Button variant="ghost" size="sm" type="button" aria-pressed={mode === "worklist"} onClick={() => setMode("worklist")}><List size={15} /> Worklist</Button>
             <Button variant="ghost" size="sm" type="button" aria-pressed={mode === "table"} onClick={() => setMode("table")}><Table2 size={15} /> Table</Button>
@@ -70,15 +73,17 @@ export function Documents({ view, workspace, open, edit, create, markPaid, copyL
       </header>
       {actionError && <p className="worklist-error form-error" role="alert">{actionError}</p>}
       {listError && <p className="worklist-error form-error" role="alert">Could not save the selected view. Try again.</p>}
-      {rows.length ? mode === "worklist" ? <DocumentWorklist rows={rows} documents={workspace.documents} today={today}
+      {records.isError ? <p className="empty-line form-error" role="alert">{records.error.message}</p> : records.isPending ? <p className="empty-line">Loading transactions…</p> :
+        rows.length ? mode === "worklist" ? <DocumentWorklist rows={rows} documents={documents} today={today}
         actions={{ open, edit, createFrom: create, markPaid: markPaidInList, copyLink }} /> : <div className="table-scroll"><table className="data-table">
         <thead><tr><th>Document</th><th>Party</th><th>Date</th><th>Status</th><th className="align-right">Amount</th><th><span className="sr-only">Actions</span></th></tr></thead>
         <tbody>{rows.map(doc => <tr key={doc.id}>
           <td><button type="button" className="doc-link" onClick={() => open(doc)}><KindIcon kind={doc.kind} /><span><b>{doc.number}</b><small>{kinds[doc.kind].name}{doc.reference ? " · " + doc.reference : ""}</small></span></button></td>
-          <td>{doc.party.name}</td><td className="nowrap">{dateLabel(doc.date)}</td><td><StatusBadge status={convertedDocuments(doc, workspace.documents).length ? "Converted" : doc.status} overdue={doc.status === "Unpaid" && !!doc.due && doc.due < today} /></td>
+          <td>{doc.party.name}</td><td className="nowrap">{dateLabel(doc.date)}</td><td><StatusBadge status={convertedDocuments(doc, documents).length ? "Converted" : doc.status} overdue={doc.status === "Unpaid" && !!doc.due && doc.due < today} /></td>
           <td className="amount align-right">{money(totals(doc).total)}</td>
           <td><Button variant="ghost" size="icon" aria-label={"Open " + doc.number} onClick={() => open(doc)}><ChevronRight size={17} /></Button></td>
-        </tr>)}</tbody></table></div> : <EmptyState title={query || status ? "No matching documents" : "No documents here yet"} text={query || status ? "Try a different search or status." : "Add a document to start building this register."} action={query || status ? <Button variant="outline" onClick={() => { setQuery(""); setStatus(""); }}>Clear filters</Button> : <Button variant="outline" onClick={() => create(defaultKind)}><Plus size={16} /> Create document</Button>} />}
+        </tr>)}</tbody></table></div> : <EmptyState title={query || status || page ? "No matching documents" : "No documents here yet"} text={query || status || page ? "Try a different search or page." : "Add a document to start building this register."} action={query || status || page ? <Button variant="outline" onClick={() => { setQuery(""); setStatus(""); setPage(0); }}>Clear filters</Button> : <Button variant="outline" onClick={() => create(defaultKind)}><Plus size={16} /> Create document</Button>} />}
+      <Pagination page={page} total={records.data?.total ?? 0} size={registerPageSize} setPage={setPage} busy={busy} />
     </section>
   </div>;
 }
@@ -89,6 +94,8 @@ export function DocumentDetail({ doc, workspace, open, edit, create, changeStatu
 }) {
   const related = relatedDocuments(doc, workspace.documents);
   const source = related.find(item => item.id === doc.sourceId);
+  const billAddress = doc.billingAddress ?? doc.party.address;
+  const shipAddress = doc.shippingAddress ?? doc.party.shippingAddress;
   const actions = suggestedActions(doc, workspace.documents);
   const converted = convertedDocuments(doc, workspace.documents).length > 0;
   const [error, setError] = useState("");
@@ -120,14 +127,18 @@ export function DocumentDetail({ doc, workspace, open, edit, create, changeStatu
     <div className="detail-body">
       {error && <p className="form-error" role="alert">{error}</p>}
       {actions.length > 0 && <div className="detail-next"><span>Quick actions</span><div>{actions.map((kind, index) => <Button key={kind} variant={index === 0 ? "accent" : "outline"} size="sm" onClick={() => create(kind)}>{documentActionName(kind, doc.kind)}<ArrowRight size={14} /></Button>)}</div></div>}
-      <div className="print-heading"><strong>{doc.company.name}</strong><span>{doc.company.address}</span>{doc.company.gstin && <span>GSTIN {doc.company.gstin}</span>}<h1>{kinds[doc.kind].name} · {doc.number}</h1><span>{dateLabel(doc.date)}</span>{source && <span>Source document {source.number}</span>}</div>
+      <div className="print-heading"><strong>{doc.company.name}</strong><span className="printed-address">{doc.company.address}</span>{doc.company.gstin && <span>GSTIN {doc.company.gstin}</span>}<h1>{kinds[doc.kind].name} · {doc.number}</h1><span>{dateLabel(doc.date)}</span>{source && <span>Source document {source.number}</span>}</div>
       <div className="detail-meta">
-        <div><span>{doc.party.role === "supplier" ? "SUPPLIER" : "CUSTOMER"}</span><b>{doc.party.name}</b><small>{doc.party.gstin ? "GSTIN " + doc.party.gstin : "Unregistered"}</small>{doc.party.address && <small>{doc.party.address}</small>}</div>
+        <div><span>{doc.party.role === "supplier" ? "SUPPLIER BILLING ADDRESS" : "BILL TO"}</span><b>{doc.party.name}</b>
+          <small className="printed-address">{billAddress || "Billing address pending"}</small><small>{doc.party.gstin ? "GSTIN " + doc.party.gstin : "Unregistered"}</small></div>
+        {shipAddress && <div><span>SHIP TO</span><small className="printed-address">{shipAddress}</small></div>}
         <div><span>PLACE OF SUPPLY</span><b>{stateNames[doc.place]}</b><small>{doc.due ? "Due " + dateLabel(doc.due) : "Dated " + dateLabel(doc.date)}</small></div>
         <div><span>EXTERNAL REFERENCE</span><b>{doc.reference || "—"}</b><small>{doc.taxMode === "inclusive" ? "GST included in rates" : "GST added to rates"}</small></div>
       </div>
-      <div className="table-scroll detail-lines"><table className="data-table"><thead><tr><th>Item</th><th>Qty</th><th>Rate</th><th>Disc.</th><th>GST</th><th className="align-right">Total</th></tr></thead>
-        <tbody>{doc.lines.map(line => <tr key={line.id}><td><b>{line.name}</b>{line.hsn && <small className="block">HSN / SAC {line.hsn}</small>}</td><td>{line.quantity} {line.unit}</td><td>{money(line.price)}</td><td>{line.discount}%</td><td>{line.gst}%</td><td className="align-right amount">{money(lineTotals(line, taxRegion(doc), doc.place, doc.taxMode).total)}</td></tr>)}</tbody></table>
+      <div className="table-scroll detail-lines"><table className="data-table"><thead><tr><th>Item</th><th>Qty</th><th>Unit rate</th><th>Disc.</th><th>GST</th><th className="align-right">Total</th></tr></thead>
+        <tbody>{doc.lines.map(line => <tr key={line.id}><td><b>{line.name}</b><small className="block">{[line.sku, classificationLabel(line)].filter(Boolean).join(" · ")}</small>
+          {line.hsn && <small className="block">HSN / SAC {line.hsn}</small>}</td><td>{line.quantity} {line.unit}{line.unitFactor !== undefined && line.unitFactor !== 1 && <small className="block">1 {line.unit} = {line.unitFactor} {line.baseUnit}</small>}</td>
+          <td>{money(line.price)}</td><td>{line.discount}%</td><td>{line.gst}%</td><td className="align-right amount">{money(lineTotals(line, taxRegion(doc), doc.place, doc.taxMode).total)}</td></tr>)}</tbody></table>
       </div>
       <div className="detail-total-row"><div>{doc.notes && <><b>Notes</b><p>{doc.notes}</p></>}</div><TotalsPanel doc={doc} /></div>
       {related.length > 0 && <section className="related-docs"><h3><Link2 size={17} /> Linked documents</h3>

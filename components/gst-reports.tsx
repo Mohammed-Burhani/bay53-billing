@@ -2,9 +2,11 @@
 
 import { useState } from "react";
 import { ArrowDownToLine, ArrowDownRight, ArrowUpRight, CalendarDays, Landmark } from "lucide-react";
-import { addMonths, billableDocuments, dateKey, dateLabel, direction, downloadCsv, isInward, kinds, lineTotals, money, taxRegion, totals, type BillingDocument, type Workspace } from "@/lib/billing";
+import { addMonths, billableDocuments, dateKey, dateLabel, direction, downloadCsv, isInward, kinds, lineTotals, money, taxRegion, totals, type BillingDocument } from "@/lib/billing";
+import { registerPageSize, useBillingAnalytics } from "@/lib/billing-queries";
 import { EmptyState } from "./billing-ui";
 import { Button } from "./ui/button";
+import { Pagination } from "./billing-lookup";
 
 const reportTypes = [
   { id: "register", label: "GST register" }, { id: "gstr1", label: "GSTR-1 summary" },
@@ -25,11 +27,13 @@ function group(docs: BillingDocument[]) {
 const taxColumns = ["Taxable value", "CGST", "SGST", "UTGST", "IGST", "Total tax"];
 const taxValues = ({ taxable, cgst, sgst, utgst, igst, tax }: Tax) => [taxable, cgst, sgst, utgst, igst, tax];
 
-export function GstReports({ workspace, open }: { workspace: Workspace; open: (doc: BillingDocument) => void }) {
+export function GstReports({ open }: { open: (doc: BillingDocument) => void }) {
   const [month, setMonth] = useState(() => dateKey().slice(0, 7));
   const [report, setReport] = useState<ReportType>("register");
+  const [page, setPage] = useState(0);
+  const activity = useBillingAnalytics(true, month);
   const period = dateLabel(month + "-01", { month: "long", year: "numeric" });
-  const docs = billableDocuments(workspace.documents).filter(doc => doc.date.startsWith(month)).sort((a, b) => b.date.localeCompare(a.date));
+  const docs = billableDocuments(activity.data ?? []).filter(doc => doc.date.startsWith(month)).sort((a, b) => b.date.localeCompare(a.date));
   const outward = docs.filter(doc => !isInward(doc.kind));
   const inward = docs.filter(doc => isInward(doc.kind));
   const output = group(outward);
@@ -70,18 +74,25 @@ export function GstReports({ workspace, open }: { workspace: Workspace; open: (d
     rows = docs.map(doc => [doc.number, kinds[doc.kind].name, doc.date, doc.party.name, ...taxValues(add(empty(), totals(doc), direction(doc.kind)))]);
   }
 
+  function chooseMonth(next: string) {
+    setMonth(next);
+    setPage(0);
+  }
+  const offset = page * registerPageSize;
   return <div className="page-enter">
-    <header className="page-heading"><div><div className="page-kicker"><i /> INSIGHTS</div><h1>GST reports<span>.</span></h1><p>Review monthly tax activity and export your working figures.</p></div><Button className="export-csv" onClick={() => downloadCsv("bay53-" + report + "-" + month + ".csv", [headings, ...rows])}><ArrowDownToLine size={17} /> Export CSV</Button></header>
-    <div className="gst-controls"><label className="month-picker"><CalendarDays size={16} /><span>Period</span><input type="month" aria-label="Reporting period" value={month} onChange={event => { if (event.target.value) setMonth(event.target.value); }} /></label>
-      <Button variant="outline" size="sm" onClick={() => setMonth(addMonths(month, -1))}>Previous month</Button>
+    <header className="page-heading"><div><div className="page-kicker"><i /> INSIGHTS</div><h1>GST reports<span>.</span></h1><p>Review monthly tax activity and export your working figures.</p></div><Button className="export-csv" disabled={!activity.isSuccess} onClick={() => downloadCsv("bay53-" + report + "-" + month + ".csv", [headings, ...rows])}><ArrowDownToLine size={17} /> Export CSV</Button></header>
+    <div className="gst-controls"><label className="month-picker"><CalendarDays size={16} /><span>Period</span><input type="month" aria-label="Reporting period" value={month} onChange={event => { if (event.target.value) chooseMonth(event.target.value); }} /></label>
+      <Button variant="outline" size="sm" onClick={() => chooseMonth(addMonths(month, -1))}>Previous month</Button>
     </div>
     <div className="stats-grid">{stats.map(({ label, detail, value, icon: Icon, tone }) => <div key={label} className="stat-card"><span className={"stat-icon tone-" + tone}><Icon size={18} /></span><span className="stat-text"><small>{label}</small><strong>{money(value)}</strong><span>{detail}</span></span></div>)}</div>
-    <div className="filter-tabs gst-tabs" aria-label="Report type">{reportTypes.map(type => <button key={type.id} type="button" aria-pressed={report === type.id} onClick={() => setReport(type.id)}>{type.label}</button>)}</div>
+    <div className="filter-tabs gst-tabs" aria-label="Report type">{reportTypes.map(type => <button key={type.id} type="button" aria-pressed={report === type.id} onClick={() => { setReport(type.id); setPage(0); }}>{type.label}</button>)}</div>
     <section className="panel">
       <header className="panel-header"><div><h2>{reportTypes.find(type => type.id === report)?.label}</h2><p>{period} · {docs.length} posted documents</p></div></header>
-      {rows.length ? <div className="table-scroll"><table className="data-table tax-table"><thead><tr>{headings.map(heading => <th key={heading}>{heading}</th>)}</tr></thead><tbody>
-        {rows.map((row, rowIndex) => <tr key={rowIndex}>{row.map((value, index) => <td key={index} className={typeof value === "number" ? "amount align-right" : ""}>{report === "register" && index === 0 ? <button className="text-link" type="button" onClick={() => open(docs[rowIndex])}>{value}</button> : typeof value === "number" ? money(value) : value}</td>)}</tr>)}
+      {activity.isError ? <p role="alert" className="empty-line form-error">{activity.error.message}</p> : activity.isPending ? <p className="empty-line">Loading GST activity…</p> :
+        rows.length ? <div className="table-scroll"><table className="data-table tax-table"><thead><tr>{headings.map(heading => <th key={heading}>{heading}</th>)}</tr></thead><tbody>
+        {rows.slice(offset, offset + registerPageSize).map((row, rowIndex) => <tr key={rowIndex}>{row.map((value, index) => <td key={index} className={typeof value === "number" ? "amount align-right" : ""}>{report === "register" && index === 0 ? <button className="text-link" type="button" onClick={() => open(docs[offset + rowIndex])}>{value}</button> : typeof value === "number" ? money(value) : value}</td>)}</tr>)}
       </tbody></table></div> : <EmptyState title="No tax activity this month" text="Posted bills and adjustments will appear in this period." />}
+      <Pagination page={page} total={rows.length} size={registerPageSize} setPage={setPage} busy={activity.isPending} />
     </section>
     <p className="report-note">Prototype figures for review. Filing and input tax credit eligibility require a separate reconciliation.</p>
   </div>;
