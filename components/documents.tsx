@@ -1,11 +1,13 @@
 "use client";
 
 import { useState } from "react";
-import { ArrowRight, Check, ChevronRight, Copy, FileText, Link2, Pencil, Plus, Printer, Search } from "lucide-react";
+import { ArrowRight, Check, ChevronRight, Copy, FileText, Link2, List, Pencil, Plus, Printer, Search, Table2 } from "lucide-react";
 import { convertedDocuments, dateKey, dateLabel, kinds, lineTotals, money, relatedDocuments, returnKinds, stateNames, suggestedActions, taxRegion, totals, type BillingDocument, type Kind, type Status, type Workspace } from "@/lib/billing";
 import { documentMatches } from "@/lib/billing";
-import { EmptyState, KindIcon, StatusBadge, viewNames, type View } from "./billing-ui";
+import { setDocumentListMode, useDocumentListMode } from "@/lib/workspace";
+import { documentActionName, EmptyState, KindIcon, StatusBadge, viewNames, type View } from "./billing-ui";
 import { TotalsPanel } from "./document-editor";
+import { DocumentWorklist } from "./document-worklist";
 import { Button } from "./ui/button";
 import { DialogDescription, DialogTitle } from "./ui/dialog";
 
@@ -18,12 +20,15 @@ const documentCopy: Partial<Record<View, string>> = {
   returns: "Record returns of goods and adjustments to existing bills.",
 };
 
-export function Documents({ view, workspace, open, create }: {
-  view: View; workspace: Workspace; open: (doc: BillingDocument) => void; create: (kind?: Kind) => void;
+export function Documents({ view, workspace, open, edit, create, markPaid, copyLink }: {
+  view: View; workspace: Workspace; open: (doc: BillingDocument) => void; edit: (doc: BillingDocument) => void;
+  create: (kind?: Kind, sourceId?: string) => void; markPaid: (doc: BillingDocument) => void; copyLink: (doc: BillingDocument) => void;
 }) {
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("");
   const [returnKind, setReturnKind] = useState<Kind | "">("");
+  const [actionError, setActionError] = useState("");
+  const mode = useDocumentListMode();
   const today = dateKey();
   const kindsInView: Kind[] = view === "activity" ? Object.keys(kinds) as Kind[] : view === "returns" ? returnKind ? [returnKind] : returnKinds : [view as Kind];
   const defaultKind = view === "returns" ? returnKind || undefined : view === "activity" ? undefined : view as Kind;
@@ -31,6 +36,15 @@ export function Documents({ view, workspace, open, create }: {
     .filter(doc => !status || (status === "Converted" ? convertedDocuments(doc, workspace.documents).length > 0 : status === "Overdue" ? doc.status === "Unpaid" && doc.due && doc.due < today : doc.status === status))
     .filter(doc => documentMatches(doc, query))
     .sort((a, b) => b.date.localeCompare(a.date) || b.number.localeCompare(a.number, undefined, { numeric: true }));
+
+  function markPaidInList(doc: BillingDocument) {
+    setActionError("");
+    try {
+      markPaid(doc);
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : "Could not update " + doc.number + ".");
+    }
+  }
 
   return <div className="page-enter">
     <header className="page-heading"><div><div className="page-kicker"><i /> TRANSACTIONS</div><h1>{viewNames[view]}<span>.</span></h1><p>{documentCopy[view] ?? "Browse, edit, and reference your billing documents."}</p></div>
@@ -41,14 +55,22 @@ export function Documents({ view, workspace, open, create }: {
       {returnKinds.map(kind => <button key={kind} type="button" aria-pressed={returnKind === kind} onClick={() => setReturnKind(kind)}>{kinds[kind].plural}</button>)}
     </div>}
     <section className="panel">
-      <header className="list-toolbar">
+      <header className="list-toolbar transaction-toolbar">
         <label className="list-search"><Search size={17} /><input aria-label="Filter transactions" placeholder="Find by number, party, or reference" value={query} onChange={event => setQuery(event.target.value)} /></label>
         <select aria-label="Filter by status" value={status} onChange={event => setStatus(event.target.value)}>
           <option value="">All statuses</option>{["Draft", "Sent", "Accepted", "Unpaid", "Overdue", "Paid", "Completed", "Recorded", "Converted", "Void"].map(item => <option key={item}>{item}</option>)}
         </select>
-        <span className="result-count">{rows.length} {rows.length === 1 ? "document" : "documents"}</span>
+        <div className="document-view-controls">
+          <span className="result-count">{rows.length} {rows.length === 1 ? "document" : "documents"}</span>
+          <div className="document-view-switch" role="group" aria-label="Document view">
+            <Button variant="ghost" size="sm" type="button" aria-pressed={mode === "worklist"} onClick={() => setDocumentListMode("worklist")}><List size={15} /> Worklist</Button>
+            <Button variant="ghost" size="sm" type="button" aria-pressed={mode === "table"} onClick={() => setDocumentListMode("table")}><Table2 size={15} /> Table</Button>
+          </div>
+        </div>
       </header>
-      {rows.length ? <div className="table-scroll"><table className="data-table">
+      {actionError && <p className="worklist-error form-error" role="alert">{actionError}</p>}
+      {rows.length ? mode === "worklist" ? <DocumentWorklist rows={rows} documents={workspace.documents} today={today}
+        actions={{ open, edit, createFrom: create, markPaid: markPaidInList, copyLink }} /> : <div className="table-scroll"><table className="data-table">
         <thead><tr><th>Document</th><th>Party</th><th>Date</th><th>Status</th><th className="align-right">Amount</th><th><span className="sr-only">Actions</span></th></tr></thead>
         <tbody>{rows.map(doc => <tr key={doc.id}>
           <td><button type="button" className="doc-link" onClick={() => open(doc)}><KindIcon kind={doc.kind} /><span><b>{doc.number}</b><small>{kinds[doc.kind].name}{doc.reference ? " · " + doc.reference : ""}</small></span></button></td>
@@ -58,11 +80,6 @@ export function Documents({ view, workspace, open, create }: {
         </tr>)}</tbody></table></div> : <EmptyState title={query || status ? "No matching documents" : "No documents here yet"} text={query || status ? "Try a different search or status." : "Add a document to start building this register."} action={query || status ? <Button variant="outline" onClick={() => { setQuery(""); setStatus(""); }}>Clear filters</Button> : <Button variant="outline" onClick={() => create(defaultKind)}><Plus size={16} /> Create document</Button>} />}
     </section>
   </div>;
-}
-
-function actionName(kind: Kind, from: Kind) {
-  if (from === "quote" || (from === "sale" && kind === "invoice")) return "Convert to " + kinds[kind].name.toLowerCase();
-  return "Create " + kinds[kind].name.toLowerCase();
 }
 
 export function DocumentDetail({ doc, workspace, open, edit, create, changeStatus, copyLink }: {
@@ -88,7 +105,7 @@ export function DocumentDetail({ doc, workspace, open, edit, create, changeStatu
     </div>
     <div className="detail-body">
       {error && <p className="form-error" role="alert">{error}</p>}
-      {actions.length > 0 && <div className="detail-next"><span>Quick actions</span><div>{actions.map((kind, index) => <Button key={kind} variant={index === 0 ? "accent" : "outline"} size="sm" onClick={() => create(kind)}>{actionName(kind, doc.kind)}<ArrowRight size={14} /></Button>)}</div></div>}
+      {actions.length > 0 && <div className="detail-next"><span>Quick actions</span><div>{actions.map((kind, index) => <Button key={kind} variant={index === 0 ? "accent" : "outline"} size="sm" onClick={() => create(kind)}>{documentActionName(kind, doc.kind)}<ArrowRight size={14} /></Button>)}</div></div>}
       <div className="print-heading"><strong>{doc.company.name}</strong><span>{doc.company.address}</span>{doc.company.gstin && <span>GSTIN {doc.company.gstin}</span>}<h1>{kinds[doc.kind].name} · {doc.number}</h1><span>{dateLabel(doc.date)}</span>{source && <span>Source document {source.number}</span>}</div>
       <div className="detail-meta">
         <div><span>{doc.party.role === "supplier" ? "SUPPLIER" : "CUSTOMER"}</span><b>{doc.party.name}</b><small>{doc.party.gstin ? "GSTIN " + doc.party.gstin : "Unregistered"}</small>{doc.party.address && <small>{doc.party.address}</small>}</div>

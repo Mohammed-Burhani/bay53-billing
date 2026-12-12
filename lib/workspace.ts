@@ -6,11 +6,14 @@ import { dateKey, kinds, lineFromProduct, shiftedDate, type BillingDocument, typ
 const dataKey = "bay53.billing.v1";
 const authKey = "bay53.session.v1";
 const draftsKey = "bay53.billing.drafts.v1";
+const documentListKey = "bay53.billing.list-view";
 const workspaceEvent = "bay53:workspace";
 const authEvent = "bay53:session";
 const draftsEvent = "bay53:drafts";
+const documentListEvent = "bay53:document-list";
 
 export type EditorDraft = { key: string; doc: BillingDocument; updatedAt: number; base?: string };
+export type DocumentListMode = "worklist" | "table";
 
 export const demoLogin = { username: "demo", password: "bay53" };
 
@@ -71,6 +74,7 @@ function subscribe(event: string, callback: () => void) {
 const subscribeData = (callback: () => void) => subscribe(workspaceEvent, callback);
 const subscribeAuth = (callback: () => void) => subscribe(authEvent, callback);
 const subscribeDrafts = (callback: () => void) => subscribe(draftsEvent, callback);
+const subscribeDocumentList = (callback: () => void) => subscribe(documentListEvent, callback);
 function readStorage(key: string) {
   try {
     return localStorage.getItem(key) ?? "";
@@ -83,6 +87,8 @@ const getDraftData = () => readStorage(draftsKey);
 const getAuth = () => readStorage(authKey) === "true";
 const serverData = () => "";
 const serverAuth = () => false;
+const defaultDocumentList = (): DocumentListMode => "worklist";
+const getDocumentList = (): DocumentListMode => readStorage(documentListKey) === "table" ? "table" : defaultDocumentList();
 
 function readData(raw: string): Workspace {
   if (raw) {
@@ -99,6 +105,15 @@ function readData(raw: string): Workspace {
 export function useWorkspace() {
   const raw = useSyncExternalStore(subscribeData, getData, serverData);
   return useMemo(() => readData(raw), [raw]);
+}
+
+export function useDocumentListMode() {
+  return useSyncExternalStore(subscribeDocumentList, getDocumentList, defaultDocumentList);
+}
+
+export function setDocumentListMode(mode: DocumentListMode) {
+  localStorage.setItem(documentListKey, mode);
+  window.dispatchEvent(new Event(documentListEvent));
 }
 
 export function updateWorkspace(change: (current: Workspace) => Workspace) {
