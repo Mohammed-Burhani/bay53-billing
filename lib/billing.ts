@@ -12,15 +12,26 @@ export const kinds = {
 export type Kind = keyof typeof kinds;
 export type Status = "Draft" | "Sent" | "Accepted" | "Unpaid" | "Paid" | "Completed" | "Recorded" | "Void";
 export type PartyRole = "customer" | "supplier";
-export type Party = { id: string; role: PartyRole; name: string; gstin: string; state: string; email: string; phone: string; address: string };
-export type Product = { id: string; name: string; sku: string; hsn: string; price: number; gst: number; unit: string };
-export type Line = { id: string; productId: string; name: string; hsn: string; unit: string; quantity: number; price: number; discount: number; gst: number; sourceLineId?: string };
+export type Party = { id: string; role: PartyRole; name: string; gstin: string; state: string; email: string; phone: string; address: string; shippingAddress?: string };
+export const classificationFields = { category: "Category", brand: "Brand", size: "Size", color: "Color", material: "Material" } as const;
+export type Classifications = Partial<Record<keyof typeof classificationFields, string>>;
+export type UnitConversion = { unit: string; factor: number };
+export type Product = {
+  id: string; name: string; sku: string; hsn: string; price: number; gst: number; unit: string;
+  classifications?: Classifications; alternateUnits?: UnitConversion[];
+};
+export type Line = {
+  id: string; productId: string; name: string; hsn: string; unit: string; quantity: number; price: number; discount: number; gst: number;
+  sourceLineId?: string; sku?: string; classifications?: Classifications;
+  baseUnit?: string; basePrice?: number; unitFactor?: number; alternateUnits?: UnitConversion[];
+};
 export type Company = { name: string; gstin: string; state: string; address: string };
 export type BillingDocument = {
   id: string; number: string; kind: Kind; party: Party; company: Company; date: string; due: string;
   revision?: number;
   status: Status; place: string; taxMode: "exclusive" | "inclusive"; lines: Line[];
-  reference: string; sourceId?: string; notes: string;
+  reference: string; sourceId?: string; sourceNumber?: string; notes: string;
+  billingAddress?: string; shippingAddress?: string;
 };
 export type Workspace = { company: Company; parties: Party[]; products: Product[]; documents: BillingDocument[] };
 
@@ -75,7 +86,26 @@ export const statusOptions = (kind: Kind): Status[] => {
 export const initialStatus = (kind: Kind) => kind === "quote" ? "Draft" : statusOptions(kind)[1];
 
 export function lineFromProduct(product: Product, id: string = crypto.randomUUID()): Line {
-  return { id, productId: product.id, name: product.name, hsn: product.hsn, unit: product.unit, quantity: 1, price: product.price, discount: 0, gst: product.gst };
+  return {
+    id, productId: product.id, name: product.name, hsn: product.hsn, sku: product.sku, unit: product.unit,
+    quantity: 1, price: product.price, discount: 0, gst: product.gst, baseUnit: product.unit,
+    basePrice: product.price, unitFactor: 1, alternateUnits: product.alternateUnits ?? [], classifications: product.classifications ?? {},
+  };
+}
+
+export function lineUnitOptions(line: Line): UnitConversion[] {
+  return [{ unit: line.baseUnit ?? line.unit, factor: 1 }, ...(line.alternateUnits ?? [])];
+}
+
+export function withBillingUnit(line: Line, unit: string): Line {
+  const conversion = lineUnitOptions(line).find(option => option.unit === unit);
+  if (!conversion) return line;
+  const basePrice = line.basePrice ?? line.price / (line.unitFactor ?? 1);
+  return { ...line, unit, unitFactor: conversion.factor, basePrice, price: Math.round((basePrice * conversion.factor + Number.EPSILON) * 100) / 100 };
+}
+
+export function classificationLabel(item: { classifications?: Classifications }) {
+  return Object.keys(classificationFields).map(key => item.classifications?.[key as keyof Classifications]).filter(Boolean).join(" · ");
 }
 
 export function taxRegion(doc: Pick<BillingDocument, "kind" | "company" | "party" | "place">) {
@@ -157,8 +187,11 @@ export function recentPartyItems(doc: BillingDocument, workspace: Workspace) {
     for (const line of record.lines) {
       const product = products.get(line.productId);
       if (!product || seen.has(product.id)) continue;
+      const baseUnit = line.baseUnit ?? line.unit;
+      if (baseUnit !== product.unit) continue;
       seen.add(product.id);
-      const beforeTax = record.taxMode === "inclusive" ? line.price / (1 + line.gst / 100) : line.price;
+      const unitPrice = line.price / (line.unitFactor ?? 1);
+      const beforeTax = record.taxMode === "inclusive" ? unitPrice / (1 + line.gst / 100) : unitPrice;
       const rate = doc.taxMode === "inclusive" ? beforeTax * (1 + product.gst / 100) : beforeTax;
       items.push({ product, reference: record.number, price: Math.round((rate + Number.EPSILON) * 100) / 100 });
       if (items.length === 3) return items;

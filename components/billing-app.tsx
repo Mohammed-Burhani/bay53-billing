@@ -2,7 +2,8 @@
 
 import { useEffect, useState, type FormEvent, type KeyboardEvent } from "react";
 import { ArrowRight, Check, ChevronRight, CircleHelp, Command, LogOut, Menu, Plus, Search, Settings2, X } from "lucide-react";
-import { allKinds, documentMatches, kinds, matches, returnKinds, type BillingDocument, type Company, type Kind, type Party, type Product, type Workspace } from "@/lib/billing";
+import { allKinds, classificationLabel, kinds, matches, returnKinds, type BillingDocument, type Company, type Kind, type Party, type Product, type Workspace } from "@/lib/billing";
+import { useBillingAnalytics, useDirectoryPage, useDocumentContext, useDocumentPage, useLookupQuery } from "@/lib/billing-queries";
 import { useDraftQuery, useEditorDrafts, useSaveCompany, useSaveDocument, useSaveMaster, useWorkspace } from "@/lib/workspace";
 import { Brand, KindIcon, navigation, viewNames, WorkspaceAvatar, type View } from "./billing-ui";
 import { Directory, MasterEditor, Settings, type DirectoryView, type MasterRequest } from "./directory";
@@ -73,20 +74,32 @@ function CreatePicker({ returnsOnly, transaction, master, drafts }: { returnsOnl
   </>;
 }
 
-function GlobalSearch({ workspace, open, master, start, drafts }: { workspace: Workspace; open: (doc: BillingDocument) => void; master: (request: MasterRequest) => void; start: (kind: Kind) => void; drafts: () => void }) {
+function GlobalSearch({ open, master, start, drafts }: { open: (doc: BillingDocument) => void; master: (request: MasterRequest) => void; start: (kind: Kind) => void; drafts: () => void }) {
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(-1);
   const draftCount = useEditorDrafts().length;
+  const term = useLookupQuery(query);
+  const documents = useDocumentPage({ query: term, size: term ? 8 : 4 });
+  const customers = useDirectoryPage<Party>("customers", term, 0, 4, !!term);
+  const suppliers = useDirectoryPage<Party>("suppliers", term, 0, 4, !!term);
+  const products = useDirectoryPage<Product>("products", term, 0, 5, !!term);
+  const currentTerm = query.trim().replace(/\s+/g, " ") === term;
+  const waiting = !currentTerm || documents.isFetching || !!term && (customers.isFetching || suppliers.isFetching || products.isFetching);
+  const visibleDocs = currentTerm && !documents.isPlaceholderData ? documents.data?.rows ?? [] : [];
+  const visibleParties = currentTerm && term ? [
+    ...(customers.isPlaceholderData ? [] : customers.data?.rows ?? []), ...(suppliers.isPlaceholderData ? [] : suppliers.data?.rows ?? []),
+  ] : [];
+  const visibleProducts = currentTerm && term && !products.isPlaceholderData ? products.data?.rows ?? [] : [];
   const rows: SearchResult[] = [
     ...(draftCount && matches(query, "resume saved drafts unfinished documents") ? [{ key: "drafts", title: "Resume drafts", description: draftCount + " unfinished " + (draftCount === 1 ? "document" : "documents"), action: drafts }] : []),
-    ...workspace.documents.filter(doc => documentMatches(doc, query) || matches(query, workspace.documents.find(item => item.id === doc.sourceId)?.number ?? "")).slice(0, query ? 8 : 4)
+    ...visibleDocs
       .map(doc => ({ key: doc.id, title: doc.number, description: kinds[doc.kind].name + " · " + doc.party.name, kind: doc.kind, action: () => open(doc) })),
-    ...(query ? workspace.parties.filter(party => matches(query, party.name, party.gstin, party.email)).slice(0, 5).map(party => ({
+    ...visibleParties.map(party => ({
       key: party.id, title: party.name, description: party.role === "customer" ? "Customer" : "Supplier", action: () => master({ view: party.role === "customer" ? "customers" : "suppliers", id: party.id }),
-    })) : []),
-    ...(query ? workspace.products.filter(product => matches(query, product.name, product.sku, product.hsn)).slice(0, 5).map(product => ({
-      key: product.id, title: product.name, description: "Product · " + (product.sku || "Directory"), action: () => master({ view: "products", id: product.id }),
-    })) : []),
+    })),
+    ...visibleProducts.map(product => ({
+      key: product.id, title: product.name, description: ["Product", product.sku, classificationLabel(product)].filter(Boolean).join(" · "), action: () => master({ view: "products", id: product.id }),
+    })),
     ...allKinds.filter(kind => matches(query, "New " + kinds[kind].name)).slice(0, query ? 6 : 2).map(kind => ({
       key: kind, title: "New " + kinds[kind].name.toLowerCase(), description: "Quick create", kind, action: () => start(kind),
     })),
@@ -105,7 +118,7 @@ function GlobalSearch({ workspace, open, master, start, drafts }: { workspace: W
     <header className="dialog-heading"><div><DialogTitle>Search workspace</DialogTitle><DialogDescription>Find documents, references, people, and products.</DialogDescription></div></header>
     <form onSubmit={(event: FormEvent) => { event.preventDefault(); rows[Math.max(index, 0)]?.action(); }} className="command-input"><Search size={20} /><input autoFocus aria-label="Search workspace" role="combobox" aria-haspopup="listbox" aria-expanded={rows.length > 0} aria-controls="search-results" aria-activedescendant={index >= 0 ? "result-" + index : undefined} placeholder="Try INV-1048 or Meridian…" value={query} onChange={event => { setQuery(event.target.value); setIndex(-1); }} /></form>
     <div className="command-results" id="search-results" role="listbox" aria-label="Search results">
-      {rows.length === 0 && <p className="empty-line">No matches. Try a shorter search.</p>}
+      {rows.length === 0 && <p className="empty-line">{waiting ? "Searching…" : "No matches. Try a shorter search."}</p>}
       {rows.map((row, position) => <button id={"result-" + position} key={row.key} type="button" role="option" aria-selected={index === position} onClick={row.action}>{row.kind ? <KindIcon kind={row.kind} /> : <span className="kind-icon tone-lime"><Search size={15} /></span>}<span><b>{row.title}</b><small>{row.description}</small></span><ChevronRight size={16} /></button>)}
     </div>
     <footer className="command-footer"><span><kbd>↑</kbd> <kbd>↓</kbd> Navigate</span><span><kbd>Enter</kbd> Open</span><span><kbd>Esc</kbd> Close</span></footer>
@@ -120,7 +133,9 @@ function WorkspaceShell({ workspace, account }: { workspace: Workspace; account:
   const [modal, setModal] = useState<Modal | null>(null);
   const [mobile, setMobile] = useState(false);
   const [toast, setToast] = useState("");
-  const detail = workspace.documents.find(doc => doc.id === route.id);
+  const context = useDocumentContext(route.id);
+  const detail = context.data?.doc;
+  const overview = useBillingAnalytics(route.view === "overview");
 
   useEffect(() => {
     function popstate() { setRoute(readRoute()); setModal(null); setMobile(false); }
@@ -238,26 +253,27 @@ function WorkspaceShell({ workspace, account }: { workspace: Workspace; account:
         </div>
       </header>
       <main id="main" className="workspace-main" tabIndex={-1}>
-        {view === "overview" ? <Overview workspace={workspace} go={go} create={start} createReturn={() => setModal({ type: "return" })} open={open} resumeDrafts={openDrafts} />
-          : view === "gst" ? <GstReports workspace={workspace} open={open} />
+        {view === "overview" ? <Overview workspace={{ ...workspace, documents: overview.data ?? [] }} go={go} create={start} createReturn={() => setModal({ type: "return" })} open={open} resumeDrafts={openDrafts} />
+          : view === "gst" ? <GstReports open={open} />
           : view === "settings" ? <Settings company={workspace.company} save={saveCompany} />
-          : directory ? <Directory key={view} view={view} workspace={workspace} edit={id => editMaster({ view, id })} />
-          : <Documents key={view} view={view} workspace={workspace} open={open} edit={editDocument} create={start}
+          : directory ? <Directory key={view} view={view} edit={id => editMaster({ view, id })} />
+          : <Documents key={view} view={view} open={open} edit={editDocument} create={start}
             markPaid={markPaidFromList} copyLink={doc => void copyLink(doc)} />}
       </main>
     </div>
     <Dialog open={!!(modal || route.id)} onOpenChange={isOpen => { if (!isOpen) close(); }}>
       <DialogContent className={modal?.type === "editor" ? "document-modal" : modal?.type === "search" ? "search-modal" : detail && !modal ? "document-modal print-modal" : "small-modal"}>
         {modal?.type === "editor" ? <DocumentEditor key={modal.request.draftKey ?? modal.request.kind + (modal.request.id || modal.request.sourceId || "")} workspace={workspace} request={modal.request} onSave={saveDocument} onOpen={open} onCancel={close} />
-          : modal?.type === "master" ? <MasterEditor key={modal.request.view + (modal.request.id || "")} workspace={workspace} request={modal.request} save={saveMaster} cancel={close} />
-          : modal?.type === "search" ? <GlobalSearch workspace={workspace} open={open} master={editMaster} start={start} drafts={openDrafts} />
-          : modal?.type === "drafts" ? <DraftPicker workspace={workspace} resume={request => setModal({ type: "editor", request })} />
+          : modal?.type === "master" ? <MasterEditor key={modal.request.view + (modal.request.id || "")} company={workspace.company} request={modal.request} save={saveMaster} cancel={close} />
+          : modal?.type === "search" ? <GlobalSearch open={open} master={editMaster} start={start} drafts={openDrafts} />
+          : modal?.type === "drafts" ? <DraftPicker resume={request => setModal({ type: "editor", request })} />
           : modal?.type === "create" || modal?.type === "return" ? <CreatePicker returnsOnly={modal.type === "return"} transaction={start} master={view => editMaster({ view })} drafts={openDrafts} />
-          : detail ? <DocumentDetail key={detail.id} doc={detail} workspace={workspace} open={open} edit={() => editDocument(detail)} create={kind => start(kind, detail.id)} changeStatus={status => saveDocument({ ...detail, status })} copyLink={() => void copyLink(detail)} />
-          : <header className="dialog-heading"><div><DialogTitle>Document unavailable</DialogTitle><DialogDescription>Check the reference and that you’re in the workspace that owns it.</DialogDescription></div><CircleHelp size={20} /></header>}
+          : detail ? <DocumentDetail key={detail.id} doc={detail} workspace={{ ...workspace, documents: [detail, ...(context.data?.related ?? [])] }} open={open} edit={() => editDocument(detail)} create={kind => start(kind, detail.id)} changeStatus={status => saveDocument({ ...detail, status })} copyLink={() => void copyLink(detail)} />
+          : <header className="dialog-heading"><div><DialogTitle>{context.isPending ? "Loading document" : "Document unavailable"}</DialogTitle>
+            <DialogDescription>{context.error?.message ?? (context.isPending ? "Looking up the document." : "Check the reference and workspace.")}</DialogDescription></div><CircleHelp size={20} /></header>}
       </DialogContent>
     </Dialog>
-    {toast && <div className="toast" role="status"><span><Check size={16} /></span>{toast}<Button variant="ghost" size="icon" aria-label="Dismiss notification" onClick={() => setToast("")}><X size={16} /></Button></div>}
+    {toast && modal?.type !== "editor" && modal?.type !== "master" && <div className="toast" role="status"><span><Check size={16} /></span>{toast}<Button variant="ghost" size="icon" aria-label="Dismiss notification" onClick={() => setToast("")}><X size={16} /></Button></div>}
   </div>;
 }
 
