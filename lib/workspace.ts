@@ -5,8 +5,12 @@ import { dateKey, kinds, lineFromProduct, shiftedDate, type BillingDocument, typ
 
 const dataKey = "bay53.billing.v1";
 const authKey = "bay53.session.v1";
+const draftsKey = "bay53.billing.drafts.v1";
 const workspaceEvent = "bay53:workspace";
 const authEvent = "bay53:session";
+const draftsEvent = "bay53:drafts";
+
+export type EditorDraft = { key: string; doc: BillingDocument; updatedAt: number; base?: string };
 
 export const demoLogin = { username: "demo", password: "bay53" };
 
@@ -66,6 +70,7 @@ function subscribe(event: string, callback: () => void) {
 
 const subscribeData = (callback: () => void) => subscribe(workspaceEvent, callback);
 const subscribeAuth = (callback: () => void) => subscribe(authEvent, callback);
+const subscribeDrafts = (callback: () => void) => subscribe(draftsEvent, callback);
 function readStorage(key: string) {
   try {
     return localStorage.getItem(key) ?? "";
@@ -74,6 +79,7 @@ function readStorage(key: string) {
   }
 }
 const getData = () => readStorage(dataKey);
+const getDraftData = () => readStorage(draftsKey);
 const getAuth = () => readStorage(authKey) === "true";
 const serverData = () => "";
 const serverAuth = () => false;
@@ -99,6 +105,44 @@ export function updateWorkspace(change: (current: Workspace) => Workspace) {
   const next = change(readData(getData()));
   localStorage.setItem(dataKey, JSON.stringify(next));
   window.dispatchEvent(new Event(workspaceEvent));
+}
+
+function parseDrafts(raw: string): EditorDraft[] {
+  if (!raw) return [];
+  try {
+    const value: unknown = JSON.parse(raw);
+    return Array.isArray(value) ? value : [];
+  } catch {
+    return [];
+  }
+}
+
+export function useEditorDrafts() {
+  const raw = useSyncExternalStore(subscribeDrafts, getDraftData, serverData);
+  return useMemo(() => parseDrafts(raw), [raw]);
+}
+
+export function getEditorDraft(key: string) {
+  return parseDrafts(getDraftData()).find(draft => draft.key === key);
+}
+
+function changeDrafts(change: (drafts: EditorDraft[]) => EditorDraft[]) {
+  try {
+    localStorage.setItem(draftsKey, JSON.stringify(change(parseDrafts(getDraftData()))));
+    window.dispatchEvent(new Event(draftsEvent));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function storeEditorDraft(draft: Omit<EditorDraft, "updatedAt">) {
+  const updatedAt = Date.now();
+  return changeDrafts(current => [{ ...draft, updatedAt }, ...current.filter(item => item.key !== draft.key)]);
+}
+
+export function removeEditorDraft(key: string) {
+  return changeDrafts(current => current.filter(item => item.key !== key));
 }
 
 export function useSession() {

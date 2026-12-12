@@ -1,17 +1,18 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
-import { ArrowRight, CircleHelp, Link2, Plus, Save, Trash2 } from "lucide-react";
+import { ArrowRight, Check, CircleHelp, History, Link2, Plus, Save, TriangleAlert, Trash2 } from "lucide-react";
 import {
-  dateKey, initialStatus, isInward, kinds, lineFromProduct, lineTotals, money, nextNumber, partyRole,
-  remainingQuantity, shiftedDate, stateNames, statusOptions, suggestedActions, taxRegion, totals,
+  dateKey, duplicateSupplierBill, initialStatus, isInward, kinds, lineFromProduct, lineTotals, money, nextNumber, partyRole,
+  recentPartyItems, remainingQuantity, shiftedDate, stateNames, statusOptions, suggestedActions, taxRegion, totals,
   type BillingDocument, type Kind, type Line, type Workspace,
 } from "@/lib/billing";
+import { getEditorDraft, removeEditorDraft, storeEditorDraft } from "@/lib/workspace";
 import { KindIcon } from "./billing-ui";
 import { Button } from "./ui/button";
 import { DialogDescription, DialogTitle } from "./ui/dialog";
 
-export type EditorRequest = { kind: Kind; id?: string; sourceId?: string };
+export type EditorRequest = { kind: Kind; id?: string; sourceId?: string; draftKey?: string };
 
 const emptyLine = (): Line => ({ id: crypto.randomUUID(), productId: "", name: "", hsn: "", unit: "pcs", quantity: 1, price: 0, discount: 0, gst: 18 });
 const isQuantityReturn = (kind: Kind) => kind === "salesReturn" || kind === "purchaseReturn";
@@ -59,10 +60,19 @@ function StateField({ value, onChange }: { value: string; onChange: (value: stri
 
 export { StateField };
 
-export function DocumentEditor({ workspace, request, onSave, onCancel }: {
-  workspace: Workspace; request: EditorRequest; onSave: (doc: BillingDocument) => void; onCancel: () => void;
+export function DocumentEditor({ workspace, request, onSave, onCancel, onOpen }: {
+  workspace: Workspace; request: EditorRequest; onSave: (doc: BillingDocument, base?: string) => void;
+  onCancel: () => void; onOpen: (doc: BillingDocument) => void;
 }) {
-  const [doc, setDoc] = useState(() => makeDraft(workspace, request));
+  const [initial] = useState(() => {
+    const key = request.draftKey ?? (request.id ? "edit:" + request.id : crypto.randomUUID());
+    const saved = getEditorDraft(key);
+    const doc = saved?.doc ?? makeDraft(workspace, request);
+    const base = saved ? saved.base : doc.id ? JSON.stringify(doc) : undefined;
+    return { key, doc: doc.id ? doc : { ...doc, number: nextNumber(doc.kind, workspace.documents) }, base, saved: !!saved };
+  });
+  const [doc, setDoc] = useState(initial.doc);
+  const [draftState, setDraftState] = useState<"empty" | "saved" | "unavailable">(initial.saved ? "saved" : "empty");
   const [error, setError] = useState("");
   const source = workspace.documents.find(item => item.id === doc.sourceId);
   const linkedReturn = !!source && isQuantityReturn(doc.kind);
@@ -70,41 +80,57 @@ export function DocumentEditor({ workspace, request, onSave, onCancel }: {
   const parties = workspace.parties.filter(party => party.role === partyRole(doc.kind));
   const taxLabel = taxRegion(doc) === doc.place ? (["04", "26", "31", "35", "38"].includes(doc.place) ? "CGST + UTGST" : "CGST + SGST") : "IGST";
   const hasDue = ["invoice", "quote", "purchase"].includes(doc.kind);
+  const duplicate = duplicateSupplierBill(doc, workspace.documents);
+  const suggestions = doc.party.id && !source && ["quote", "sale", "invoice", "purchase"].includes(doc.kind) ? recentPartyItems(doc, workspace) : [];
+  const changedElsewhere = doc.id && initial.base !== JSON.stringify(workspace.documents.find(item => item.id === doc.id));
+
+  function changeDoc(next: BillingDocument) {
+    setDoc(next);
+    setDraftState(storeEditorDraft({ key: initial.key, doc: next, base: initial.base }) ? "saved" : "unavailable");
+  }
 
   function field<K extends keyof BillingDocument>(key: K, value: BillingDocument[K]) {
-    setDoc(current => ({ ...current, [key]: value }));
+    changeDoc({ ...doc, [key]: value });
   }
 
   function lineField<K extends keyof Line>(id: string, key: K, value: Line[K]) {
-    setDoc(current => ({ ...current, lines: current.lines.map(line => line.id === id ? { ...line, [key]: value } : line) }));
+    field("lines", doc.lines.map(line => line.id === id ? { ...line, [key]: value } : line));
   }
 
   function pickParty(id: string) {
     const party = parties.find(item => item.id === id);
     if (!party) {
-      setDoc(current => ({ ...current, party: { id: "", role: partyRole(current.kind), name: "", gstin: "", state: "", email: "", phone: "", address: "" } }));
+      field("party", { id: "", role: partyRole(doc.kind), name: "", gstin: "", state: "", email: "", phone: "", address: "" });
       return;
     }
-    setDoc(current => ({ ...current, party, place: isInward(current.kind) ? current.company.state : party.state }));
+    changeDoc({ ...doc, party, place: isInward(doc.kind) ? doc.company.state : party.state });
   }
 
-  function addProduct(id: string) {
+  function addProduct(id: string, price?: number) {
     const product = workspace.products.find(item => item.id === id);
     if (!product) return;
-    setDoc(current => ({
-      ...current, lines: current.lines.length === 1 && !current.lines[0].name ? [lineFromProduct(product)] : [...current.lines, lineFromProduct(product)],
-    }));
+    const line = lineFromProduct(product);
+    if (price !== undefined) line.price = price;
+    const replaceBlank = doc.lines.length === 1 && !doc.lines[0].name.trim();
+    field("lines", replaceBlank ? [line] : [...doc.lines, line]);
+  }
+
+  function discard() {
+    if (removeEditorDraft(initial.key)) onCancel();
+    else setError("The saved draft could not be removed from this browser.");
   }
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError("");
+    if (duplicate || changedElsewhere) return;
     if (!doc.party.id) return setError("Select a " + partyRole(doc.kind) + " before saving.");
     if (doc.due && doc.due < doc.date) return setError("The due date must be on or after the document date.");
     if (source && source.date > doc.date) return setError("The document date must be on or after the linked document date.");
     if (!doc.lines.length || doc.lines.some(line => !line.name.trim() || !(line.quantity > 0))) return setError("Add at least one named item with a quantity greater than zero.");
     try {
-      onSave({ ...doc, reference: doc.reference.trim(), notes: doc.notes.trim(), lines: doc.lines.map(line => ({ ...line, name: line.name.trim(), hsn: line.hsn.trim() })) });
+      onSave({ ...doc, reference: doc.reference.trim(), notes: doc.notes.trim(), lines: doc.lines.map(line => ({ ...line, name: line.name.trim(), hsn: line.hsn.trim() })) }, initial.base);
+      if (draftState !== "empty") removeEditorDraft(initial.key);
     } catch (error) {
       setError(error instanceof Error ? error.message : "Could not save the document.");
     }
@@ -119,9 +145,10 @@ export function DocumentEditor({ workspace, request, onSave, onCancel }: {
       <form className="editor-form" onSubmit={submit}>
         <div className="editor-body">
           <div className="editor-main">
+            {changedElsewhere && <div className="editor-warning" role="alert"><TriangleAlert size={17} /><span>This document changed after you started the draft. Discard this draft before editing the current version.</span></div>}
             {source && <div className="source-banner"><Link2 size={17} /><span>Linked to <b>{source.number}</b> · {source.party.name}</span></div>}
             {!source && !request.id && sourceChoices.length > 0 && doc.kind !== "quote" && <label className="field reference-picker">Start from an existing document
-              <select value="" onChange={event => { if (event.target.value) setDoc(makeDraft(workspace, { kind: doc.kind, sourceId: event.target.value })); }}>
+              <select value="" onChange={event => { if (event.target.value) changeDoc(makeDraft(workspace, { kind: doc.kind, sourceId: event.target.value })); }}>
                 <option value="">Select a reference (optional)</option>
                 {sourceChoices.map(item => <option key={item.id} value={item.id}>{item.number} · {item.party.name}</option>)}
               </select></label>}
@@ -134,12 +161,22 @@ export function DocumentEditor({ workspace, request, onSave, onCancel }: {
                 <label className="field">Date<input type="date" required value={doc.date} onChange={event => field("date", event.target.value)} /></label>
                 {hasDue && <label className="field">Due / valid until<input type="date" min={doc.date} value={doc.due} onChange={event => field("due", event.target.value)} /></label>}
                 <label className="field">Status<select value={doc.status} onChange={event => field("status", event.target.value as BillingDocument["status"])}>{statusOptions(doc.kind).map(item => <option key={item}>{item}</option>)}</select></label>
-                <label className="field">External reference<input placeholder="PO number, supplier bill…" value={doc.reference} maxLength={60} onChange={event => field("reference", event.target.value)} /></label>
+                <label className="field">External reference<input placeholder="PO number, supplier bill…" value={doc.reference} maxLength={60} aria-invalid={!!duplicate} aria-describedby={duplicate ? "duplicate-bill" : undefined} onChange={event => field("reference", event.target.value)} /></label>
               </div>
+              {duplicate && <div className="editor-warning duplicate-warning" role="status" id="duplicate-bill"><TriangleAlert size={17} /><span>This supplier reference was already recorded this financial year.</span><Button variant="outline" size="sm" type="button" onClick={() => onOpen(duplicate)}>Open {duplicate.number}</Button></div>}
             </section>
 
             <section className="editor-section">
               <div className="line-heading"><h3>Line items</h3>{!linkedReturn && <select aria-label="Add product from master" value="" onChange={event => addProduct(event.target.value)}><option value="">+ Add product</option>{workspace.products.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select>}</div>
+              {suggestions.length > 0 && <div className="item-history">
+                <h4><History size={15} /> Recent items for this {partyRole(doc.kind)}</h4>
+                <ul>{suggestions.map(({ product, reference, price }) => <li key={product.id}>
+                  <button type="button" onClick={() => addProduct(product.id, price)} aria-label={"Add " + product.name + " at " + money(price)}>
+                    <span><b>{product.name}</b><small>{money(price)} unit rate · {reference}</small></span><Plus size={16} />
+                  </button>
+                </li>)}</ul>
+                <p>Previous unit rates use the current product GST and your price setting.</p>
+              </div>}
               <div className="line-list">
                 {doc.lines.map((line, index) => {
                   const sourceLine = source?.lines.find(item => item.id === line.sourceLineId);
@@ -174,9 +211,13 @@ export function DocumentEditor({ workspace, request, onSave, onCancel }: {
           </aside>
         </div>
         <footer className="dialog-footer">
-          {error && <p role="alert" className="form-error">{error}</p>}
-          <Button variant="outline" type="button" onClick={onCancel}>Cancel</Button>
-          <Button type="submit"><Save size={16} /> Save {kinds[doc.kind].name.toLowerCase()} <ArrowRight size={16} /></Button>
+          {(draftState !== "empty" || error) && <div className="editor-save-state">
+            {error && <p role="alert" className="form-error">{error}</p>}
+            <span role="status" className={draftState === "unavailable" ? "form-error" : "draft-status"}>{draftState === "saved" ? <><Check size={15} /> Draft saved on this device</> : draftState === "unavailable" ? "Draft could not be saved on this device." : null}</span>
+            {(draftState === "saved" || initial.saved) && <Button type="button" variant="ghost" size="sm" onClick={discard}>Discard draft</Button>}
+          </div>}
+          <Button variant="outline" type="button" onClick={onCancel}>{draftState === "saved" ? "Close editor" : "Cancel"}</Button>
+          <Button type="submit" disabled={!!(duplicate || changedElsewhere)}><Save size={16} /> Save {kinds[doc.kind].name.toLowerCase()} <ArrowRight size={16} /></Button>
         </footer>
       </form>
     </>

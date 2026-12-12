@@ -20,6 +20,8 @@ Open [localhost:3000](http://localhost:3000). Sign in with username `demo` and p
 5. Open the invoice and create a sales return or adjustment note. Open a supplier purchase to create a purchase return. Adjust linked return quantities before saving.
 6. Use **Ctrl+K** on Windows or **⌘K** on Mac to find records by document number, customer, item, or external reference. Use **GST reports** to switch periods, review working summaries, and export a CSV.
 
+When you select a returning customer or supplier, the editor can suggest items and unit rates from recent bills. It shows the source reference, applies the current product GST, and lets you review the rate before saving. Purchases warn about a matching supplier reference in the same financial year and link to the existing bill. Unfinished work is saved on this device and can be reopened from **Resume drafts** in the overview, **Create new**, or workspace search.
+
 ## Prototype scope
 
 - The prototype stores sample and entered data in the current browser. Demo login uses fixed credentials. Copied reference links open records in the browser profile that contains them.
@@ -28,3 +30,12 @@ Open [localhost:3000](http://localhost:3000). Sign in with username `demo` and p
 - Payment tracking records full payment status. Inventory movements, partial payments, e-invoicing, GST portal submission, and multi-user accounts are outside this prototype.
 
 See [AGENTS.md](./AGENTS.md) for the Supabase Auth, database, and TanStack React Query integration plan.
+
+## Enterprise readiness
+
+Use this build for demonstrations and workflow trials with sample data. Before using it as a billing system of record, verify these areas against the business's requirements:
+
+- **Identity and access** with managed accounts, enforced organization isolation, permissions, and approval rules.
+- **Financial record integrity** with server-side validation, transactional numbering and posting, an audit trail, and tested reconciliation and correction workflows.
+- **Tax and accounting workflows** with validated GST reports, applicable statutory integrations, and the payment, inventory, or ledger features the business relies on.
+- **Operations** with backups and restore drills, monitoring, load and security testing, and a support process.
