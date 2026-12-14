@@ -76,26 +76,30 @@ function usePickerState() {
   return { text, query, page, setPage, setText: (next: string) => { setText(next); setPage(0); }, typing: query !== text.trim().replace(/\s+/g, " ") };
 }
 
-export function ProductLookup({ select, close }: { select: (product: Product) => void; close: () => void }) {
+export function ProductLookup({ select, close, add }: { select: (product: Product) => void; close: () => void; add?: (name: string) => void }) {
   const state = usePickerState();
   const result = useDirectoryPage<Product>("products", state.query, state.page, pickerSize);
   const choices = (result.data?.rows ?? []).map(product => ({
     item: product, key: product.id, title: product.name, detail: [product.sku, classificationLabel(product), product.hsn && "HSN " + product.hsn].filter(Boolean).join(" · "),
     extra: money(product.price) + " / " + product.unit, icon: <span className="kind-icon tone-lime"><Package size={16} /></span>,
   }));
-  return <Lookup {...state} label="Search products to add" placeholder="Name, SKU, brand, size, color…" choices={choices} total={result.data?.total ?? 0}
-    busy={result.isPending || result.isPlaceholderData || state.typing} error={result.isError} select={select} close={close} />;
+  return <><Lookup {...state} label="Search products to add" placeholder="Name, SKU, brand, size, color…" choices={choices} total={result.data?.total ?? 0}
+    busy={result.isPending || result.isPlaceholderData || state.typing} error={result.isError} select={select} close={close} />
+    {add && result.isSuccess && !result.isPlaceholderData && !state.typing && !result.data?.total &&
+      <Button type="button" size="sm" variant="outline" onClick={() => add(state.text.trim())}><Plus size={15} /> Create item</Button>}</>;
 }
 
-export function PartyLookup({ role, select, close }: { role: PartyRole; select: (party: Party) => void; close: () => void }) {
+export function PartyLookup({ role, select, close, add }: { role: PartyRole; select: (party: Party) => void; close: () => void; add?: (name: string) => void }) {
   const state = usePickerState();
   const result = useDirectoryPage<Party>(role === "supplier" ? "suppliers" : "customers", state.query, state.page, pickerSize);
   const choices = (result.data?.rows ?? []).map(party => ({
     item: party, key: party.id, title: party.name, detail: [party.gstin, party.address || party.email || party.phone].filter(Boolean).join(" · "),
     icon: <span className="kind-icon tone-blue"><UserRound size={16} /></span>,
   }));
-  return <Lookup {...state} label={"Search " + role + "s"} placeholder="Name, GSTIN, address, email, or phone" choices={choices} total={result.data?.total ?? 0}
-    busy={result.isPending || result.isPlaceholderData || state.typing} error={result.isError} select={select} close={close} />;
+  return <><Lookup {...state} label={"Search " + role + "s"} placeholder="Name, GSTIN, address, email, or phone" choices={choices} total={result.data?.total ?? 0}
+    busy={result.isPending || result.isPlaceholderData || state.typing} error={result.isError} select={select} close={close} />
+    {add && result.isSuccess && !result.isPlaceholderData && !state.typing && !result.data?.total &&
+      <Button type="button" size="sm" variant="outline" onClick={() => add(state.text.trim())}><Plus size={15} /> Create {role}</Button>}</>;
 }
 
 export function SourceLookup({ target, select, close }: { target: Kind; select: (doc: BillingDocument) => void; close: () => void }) {

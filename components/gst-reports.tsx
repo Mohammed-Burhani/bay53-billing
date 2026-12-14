@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { ArrowDownToLine, ArrowDownRight, ArrowUpRight, CalendarDays, Landmark } from "lucide-react";
-import { addMonths, billableDocuments, dateKey, dateLabel, direction, downloadCsv, isInward, kinds, lineTotals, money, taxRegion, totals, type BillingDocument } from "@/lib/billing";
+import { addMonths, billableDocuments, crossPeriodSales, dateKey, dateLabel, direction, downloadCsv, isInward, kinds, lineTotals, money, taxRegion, totals, type BillingDocument } from "@/lib/billing";
 import { registerPageSize, useBillingAnalytics } from "@/lib/billing-queries";
 import { EmptyState } from "./billing-ui";
 import { Button } from "./ui/button";
@@ -34,6 +34,7 @@ export function GstReports({ open }: { open: (doc: BillingDocument) => void }) {
   const activity = useBillingAnalytics(true, month);
   const period = dateLabel(month + "-01", { month: "long", year: "numeric" });
   const docs = billableDocuments(activity.data ?? []).filter(doc => doc.date.startsWith(month)).sort((a, b) => b.date.localeCompare(a.date));
+  const crossPeriod = crossPeriodSales(activity.data ?? [], month);
   const outward = docs.filter(doc => !isInward(doc.kind));
   const inward = docs.filter(doc => isInward(doc.kind));
   const output = group(outward);
@@ -84,10 +85,19 @@ export function GstReports({ open }: { open: (doc: BillingDocument) => void }) {
     <div className="gst-controls"><label className="month-picker"><CalendarDays size={16} /><span>Period</span><input type="month" aria-label="Reporting period" value={month} onChange={event => { if (event.target.value) chooseMonth(event.target.value); }} /></label>
       <Button variant="outline" size="sm" onClick={() => chooseMonth(addMonths(month, -1))}>Previous month</Button>
     </div>
-    <div className="stats-grid">{stats.map(({ label, detail, value, icon: Icon, tone }) => <div key={label} className="stat-card"><span className={"stat-icon tone-" + tone}><Icon size={18} /></span><span className="stat-text"><small>{label}</small><strong>{money(value)}</strong><span>{detail}</span></span></div>)}</div>
+    {activity.isSuccess && <div className="stats-grid">{stats.map(({ label, detail, value, icon: Icon, tone }) => <div key={label} className="stat-card"><span className={"stat-icon tone-" + tone}><Icon size={18} /></span><span className="stat-text"><small>{label}</small><strong>{money(value)}</strong><span>{detail}</span></span></div>)}</div>}
+    {activity.isSuccess && crossPeriod.length > 0 && <section className="panel">
+      <header className="panel-header"><div><h2>Sales invoiced in a different month</h2><p>This summary uses the invoice month. Review these linked documents before relying on the figures.</p></div></header>
+      <ul>{crossPeriod.map(({ sale, invoice }) => <li key={invoice.id}>
+        <button className="text-link" type="button" onClick={() => open(sale)}>{sale.number}</button>{" "}({dateLabel(sale.date)}) →{" "}
+        <button className="text-link" type="button" onClick={() => open(invoice)}>{invoice.number}</button>{" "}({dateLabel(invoice.date)})
+      </li>)}</ul>
+    </section>}
     <div className="filter-tabs gst-tabs" aria-label="Report type">{reportTypes.map(type => <button key={type.id} type="button" aria-pressed={report === type.id} onClick={() => { setReport(type.id); setPage(0); }}>{type.label}</button>)}</div>
     <section className="panel">
-      <header className="panel-header"><div><h2>{reportTypes.find(type => type.id === report)?.label}</h2><p>{period} · {docs.length} posted documents</p></div></header>
+      <header className="panel-header"><div><h2>{reportTypes.find(type => type.id === report)?.label}</h2><p>{period}{activity.isSuccess ? " · " + docs.length + " posted documents" : ""}</p></div>
+        {activity.isError && <Button size="sm" variant="outline" onClick={() => void activity.refetch()}>Try again</Button>}
+      </header>
       {activity.isError ? <p role="alert" className="empty-line form-error">{activity.error.message}</p> : activity.isPending ? <p className="empty-line">Loading GST activity…</p> :
         rows.length ? <div className="table-scroll"><table className="data-table tax-table"><thead><tr>{headings.map(heading => <th key={heading}>{heading}</th>)}</tr></thead><tbody>
         {rows.slice(offset, offset + registerPageSize).map((row, rowIndex) => <tr key={rowIndex}>{row.map((value, index) => <td key={index} className={typeof value === "number" ? "amount align-right" : ""}>{report === "register" && index === 0 ? <button className="text-link" type="button" onClick={() => open(docs[offset + rowIndex])}>{value}</button> : typeof value === "number" ? money(value) : value}</td>)}</tr>)}
