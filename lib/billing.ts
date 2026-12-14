@@ -16,12 +16,33 @@ export type Party = { id: string; role: PartyRole; name: string; gstin: string; 
 export const classificationFields = { category: "Category", brand: "Brand", size: "Size", color: "Color", material: "Material" } as const;
 export type Classifications = Partial<Record<keyof typeof classificationFields, string>>;
 export type UnitConversion = { unit: string; factor: number };
+export const billingUnits = [
+  ["pcs", "Pieces"], ["kg", "Kilograms"], ["g", "Grams"], ["mg", "Milligrams"], ["t", "Tonnes"],
+  ["l", "Litres"], ["ml", "Millilitres"], ["m", "Metres"], ["cm", "Centimetres"], ["mm", "Millimetres"],
+  ["ft", "Feet"], ["in", "Inches"], ["sq m", "Square metres"], ["sq ft", "Square feet"], ["cu m", "Cubic metres"],
+  ["box", "Boxes"], ["pack", "Packs"], ["bag", "Bags"], ["bottle", "Bottles"], ["can", "Cans"],
+  ["carton", "Cartons"], ["case", "Cases"], ["bundle", "Bundles"], ["bunch", "Bunches"], ["tray", "Trays"],
+  ["dozen", "Dozens"], ["set", "Sets"], ["pair", "Pairs"], ["roll", "Rolls"], ["sheet", "Sheets"],
+  ["pallet", "Pallets"], ["hour", "Hours"], ["day", "Days"], ["job", "Jobs"], ["service", "Services"],
+] as const;
+
+const unitAliases: Readonly<Record<string, string>> = {
+  pc: "pcs", piece: "pcs", pieces: "pcs", nos: "pcs",
+  kgs: "kg", kilogram: "kg", kilograms: "kg", grams: "g",
+  litre: "l", litres: "l", liter: "l", liters: "l",
+  boxes: "box", packs: "pack", bottles: "bottle", bags: "bag",
+};
+export function billingUnitKey(unit: string) {
+  const key = unit.trim().toLowerCase();
+  return Object.hasOwn(unitAliases, key) ? unitAliases[key] : key;
+}
 export type Product = {
   id: string; name: string; sku: string; hsn: string; price: number; gst: number; unit: string;
   classifications?: Classifications; alternateUnits?: UnitConversion[];
 };
 export type Line = {
   id: string; productId: string; name: string; hsn: string; unit: string; quantity: number; price: number; discount: number; gst: number;
+  gstUnconfirmed?: boolean; rateUnconfirmed?: boolean;
   sourceLineId?: string; sku?: string; classifications?: Classifications;
   baseUnit?: string; basePrice?: number; unitFactor?: number; alternateUnits?: UnitConversion[];
 };
@@ -49,8 +70,11 @@ export const stateNames: Record<string, string> = {
 const unionTerritories = new Set(["04", "26", "31", "35", "38"]);
 const currency = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2, minimumFractionDigits: 2 });
 const shortCurrency = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 });
+const quantityFormat = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 9 });
 export const money = (value: number) => currency.format(value);
 export const wholeMoney = (value: number) => shortCurrency.format(value);
+export const formatQuantity = (value: number) => quantityFormat.format(value);
+export const stockQuantity = (line: Pick<Line, "quantity" | "unitFactor">) => line.quantity * (line.unitFactor ?? 1);
 
 export function dateKey(date = new Date()) {
   return [date.getFullYear(), String(date.getMonth() + 1).padStart(2, "0"), String(date.getDate()).padStart(2, "0")].join("-");
@@ -172,6 +196,17 @@ export function remainingQuantity(source: BillingDocument, line: Line, documents
 export function billableDocuments(documents: BillingDocument[]) {
   const invoicedSales = new Set(documents.filter(doc => doc.kind === "invoice" && doc.sourceId && posted(doc)).map(doc => doc.sourceId));
   return documents.filter(doc => posted(doc) && doc.kind !== "quote" && !(doc.kind === "sale" && invoicedSales.has(doc.id)));
+}
+
+export function crossPeriodSales(documents: BillingDocument[], month: string) {
+  const sales = new Map(documents.filter(doc => doc.kind === "sale" && posted(doc)).map(doc => [doc.id, doc]));
+  return documents.flatMap(invoice => {
+    const sale = invoice.kind === "invoice" && posted(invoice) && invoice.sourceId ? sales.get(invoice.sourceId) : undefined;
+    if (!sale) return [];
+    const saleMonth = sale.date.slice(0, 7);
+    const invoiceMonth = invoice.date.slice(0, 7);
+    return saleMonth !== invoiceMonth && (saleMonth === month || invoiceMonth === month) ? [{ sale, invoice }] : [];
+  });
 }
 
 export function recentPartyItems(doc: BillingDocument, workspace: Workspace) {

@@ -1,12 +1,14 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 import { supabaseConfig } from "@/lib/supabase/config";
+import { boundedFetch } from "@/lib/supabase/request";
 
 export async function proxy(request: NextRequest) {
   let response = NextResponse.next({ request });
   if (!supabaseConfig) return response;
 
   const client = createServerClient(supabaseConfig.url, supabaseConfig.key, {
+    global: { fetch: boundedFetch },
     cookies: {
       getAll: () => request.cookies.getAll(),
       setAll(values, headers) {
@@ -22,4 +24,4 @@ export async function proxy(request: NextRequest) {
   return response;
 }
 
-export const config = { matcher: ["/", "/auth/:path*"] };
+export const config = { matcher: ["/"] };

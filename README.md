@@ -18,7 +18,7 @@ bun install --frozen-lockfile
 
 ## Supabase environments
 
-The shared project already has migrations `20261212125246` and `20261212132514`. Running the app against it requires no migration step. Use an isolated Supabase project or branch for schema changes or test billing records. Update both values in `.env.local` to target that environment.
+Use an isolated Supabase project or branch for schema changes or test billing records. Update both values in `.env.local` to target that environment. Apply the repository migrations before deploying the matching app build.
 
 For an authorized schema update, install the Supabase CLI, sign in with `supabase login`, and run the following. Replace `PROJECT_REF` with the intended environment’s reference and review the dry run before applying.
 
@@ -45,16 +45,22 @@ Supabase dashboard, CLI, and optional Codex MCP access are authenticated separat
 
 Run `bun run lint` and `bun run build` before publishing. For billing changes, use a test workspace to check draft recovery, quotation conversion, mixed-unit invoice printing, linked returns, duplicate supplier references, and access from a separate organization. For query changes, check search and paging in both the transaction registers and editor pickers.
 
+Run [billing_safety.sql](./supabase/tests/billing_safety.sql) and [unit_conversions.sql](./supabase/tests/unit_conversions.sql) with `psql -v ON_ERROR_STOP=1` against an isolated migrated database. Both use authenticated roles and roll back their sample records.
+
 ## Billing workflow
 
 1. Set the business details in **Settings** and add customers, suppliers, and products. Keep billing and shipping addresses on the customer record. Give each distinguishable model or variant a unique SKU and fill in the category, brand, size, color, and material as needed.
-2. Create a quotation or invoice and choose the customer using the searchable picker. Select **Add item** to find products by name, SKU, HSN, or classification. Use the arrow keys and Enter to add a result. Expand an item’s options to edit HSN, GST or discount, or to duplicate the line.
+2. Open a quotation, sale, purchase, or invoice. Choose the customer or supplier, or use **Add customer** or **Add supplier** to save and select someone while the bill stays open. Use **Add item** to find an existing product or **New item** to save and use a new one. A search with no matches also offers to create the record from the name you entered. Expand an item’s options to edit HSN, GST or discount, or to duplicate the line.
 3. Convert the quotation to a sale or invoice, then follow the linked documents in either direction. The database assigns numbers when saving. Use **Mark paid** to record full payment or **Print / PDF** to save a printable copy.
 4. Use the original invoice or purchase to start a linked return. The database checks remaining quantities, keeps tax settings and original rates, and checks duplicate supplier references even if somebody posts another bill first.
 5. Use **Ctrl+K** or **⌘K** for global search, quick create, and unfinished drafts. Transaction registers offer a date-grouped **Worklist** and **Table** with shared filters. Directory listings, transaction registers, and editor pickers search and paginate in Supabase.
 6. Use **GST reports** to review the monthly GST register, GSTR-1, GSTR-3B, and HSN/SAC working summaries and export a CSV.
 
-Set the product rate per base unit. Add alternate units by specifying how many base units each contains. For example, when the base unit is `pcs` and the conversion is `1 box = 12 pcs`, selecting `box` multiplies the rate by 12. You can bill in boxes and pieces on separate lines and override the rate on either line. Linked returns use the original billing unit.
+Choose the unit you count the product in from **Stock unit**, and enter the price for one of that unit. Under **Billing conversions**, add any other unit you buy or sell it in and enter how much stock one of those units represents. If you keep onions in kilograms and one onion weighs 0.12 kg, choose **kg** for stock, add **pcs** as a billing unit, and enter **0.12 kg per piece**. Choose **pcs** on the bill and enter 100. Bay53 shows **Stock quantity 12 kg** and deducts 12 kg when you post the sale, or adds 12 kg when you post a purchase. A quotation shows the equivalent stock quantity without changing the balance. Use **Add conversion** on a new bill line to set up a missing conversion. Saved documents and linked returns keep the original billing units and amounts.
+
+For a new physical product, leave **Track stock** selected and enter the quantity you counted in the stock unit. For a product already in the directory, edit it and choose **Start tracking stock**. Enter older bills before taking the opening count. From then on, posting purchases and sales returns adds stock, and posting an invoice, sale, or purchase return deducts it. A sale converted to an invoice counts once. Use **Record physical count** after a recount or to record damaged stock with a reason. Custom lines and untracked products leave the stock balance alone.
+
+If the connection drops while saving a document, use **Retry save** in the same editor. Bay53 checks which version was already recorded before writing it again. If you have closed the editor, check the transaction register before entering another copy.
 
 Invoices display and print the saved billing and shipping addresses. Changing a master record preserves the addresses on issued documents. For an older invoice with a blank address, edit it and choose **Use saved billing address**, or enter the address directly, then save.
 

@@ -14,6 +14,7 @@ type OverviewProps = {
   createReturn: () => void;
   open: (doc: BillingDocument) => void;
   resumeDrafts: () => void;
+  activity: { loading: boolean; error?: string; retry: () => void };
 };
 
 const shortcuts = [
@@ -62,7 +63,7 @@ function SalesPulse({ documents, today }: { documents: BillingDocument[]; today:
   );
 }
 
-export function Overview({ workspace, go, create, createReturn, open, resumeDrafts }: OverviewProps) {
+export function Overview({ workspace, go, create, createReturn, open, resumeDrafts, activity }: OverviewProps) {
   const today = dateKey();
   const documents = workspace.documents;
   const receivables = documents.filter(doc => doc.kind === "invoice" && doc.status === "Unpaid");
@@ -83,9 +84,18 @@ export function Overview({ workspace, go, create, createReturn, open, resumeDraf
         <div><div className="page-kicker"><i /> WORKSPACE OVERVIEW</div><h1>Billing overview<span>.</span></h1><p>Track what’s billed, what’s due, and what needs your attention.</p></div>
         <span className="date-chip"><CalendarDays size={16} />{dateLabel(today, { day: "numeric", month: "long", year: "numeric" })}</span>
       </header>
+      {!workspace.company.address?.trim() && <section className="panel">
+        <header className="panel-header"><div><h2>Set up your business</h2><p>Add your billing address and GSTIN, if applicable, before issuing your first invoice.</p></div>
+          <Button variant="outline" size="sm" onClick={() => go("settings")}>Business settings</Button>
+        </header>
+      </section>}
       <DraftShortcut onClick={resumeDrafts} />
       <div className="dashboard-lead">
-        <SalesPulse documents={documents} today={today} />
+        {activity.loading || activity.error ? <section className="panel">
+          <header className="panel-header"><div><h2>Billing activity</h2><p role={activity.error ? "alert" : "status"}>{activity.error ?? "Loading billing activity…"}</p></div>
+            {activity.error && <Button size="sm" variant="outline" onClick={activity.retry}>Try again</Button>}
+          </header>
+        </section> : <SalesPulse documents={documents} today={today} />}
         <section className="quick-panel">
           <h2>Quick create</h2>
           <div className="quick-grid">
@@ -98,7 +108,7 @@ export function Overview({ workspace, go, create, createReturn, open, resumeDraf
           </div>
         </section>
       </div>
-      <div className="stats-grid">
+      {!activity.loading && !activity.error && <><div className="stats-grid">
         {stats.map(({ title, amount, meta, tone, icon: Icon, view }) => (
           <button className="stat-card" key={title} type="button" onClick={() => go(view)}>
             <span className={"stat-icon tone-" + tone}><Icon size={18} /></span>
@@ -129,7 +139,7 @@ export function Overview({ workspace, go, create, createReturn, open, resumeDraf
           ))}</div> : <div className="follow-empty"><Check size={20} /> You’re all caught up.</div>}
           <Button variant="ghost" className="report-link" onClick={() => go("gst")}>Open GST reports <ArrowUpRight size={15} /></Button>
         </section>
-      </div>
+      </div></>}
     </div>
   );
 }

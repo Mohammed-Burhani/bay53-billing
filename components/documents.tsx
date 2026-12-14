@@ -1,11 +1,11 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { ArrowRight, Check, ChevronRight, Copy, FileText, Link2, List, Pencil, Plus, Printer, Search, Table2 } from "lucide-react";
 import { classificationLabel, convertedDocuments, dateKey, dateLabel, kinds, lineTotals, money, relatedDocuments, returnKinds, stateNames, suggestedActions, taxRegion, totals, type BillingDocument, type Kind, type Status, type Workspace } from "@/lib/billing";
 import { registerPageSize, useDocumentPage, useLookupQuery } from "@/lib/billing-queries";
 import { useDocumentListMode } from "@/lib/workspace";
-import { documentActionName, EmptyState, KindIcon, StatusBadge, viewNames, type View } from "./billing-ui";
+import { documentActionName, DocumentStatus, EmptyState, KindIcon, viewNames, type View } from "./billing-ui";
 import { TotalsPanel } from "./document-editor";
 import { DocumentWorklist } from "./document-worklist";
 import { Button } from "./ui/button";
@@ -21,15 +21,17 @@ const documentCopy: Partial<Record<View, string>> = {
   returns: "Record returns of goods and adjustments to existing bills.",
 };
 
-export function Documents({ view, open, edit, create, markPaid, copyLink }: {
+export function Documents({ view, open, edit, create, changeStatus, copyLink }: {
   view: View; open: (doc: BillingDocument) => void; edit: (doc: BillingDocument) => void;
-  create: (kind?: Kind, sourceId?: string) => void; markPaid: (doc: BillingDocument) => Promise<void>; copyLink: (doc: BillingDocument) => void;
+  create: (kind?: Kind, sourceId?: string) => void; changeStatus: (doc: BillingDocument, status: Status) => Promise<void>; copyLink: (doc: BillingDocument) => void;
 }) {
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("");
   const [page, setPage] = useState(0);
   const [returnKind, setReturnKind] = useState<Kind | "">("");
   const [actionError, setActionError] = useState("");
+  const statusRequests = useRef(new Set<string>());
+  const [pendingStatuses, setPendingStatuses] = useState<ReadonlySet<string>>(() => new Set());
   const { mode, setMode, error: listError } = useDocumentListMode();
   const today = dateKey();
   const kindsInView: Kind[] = view === "activity" ? Object.keys(kinds) as Kind[] : view === "returns" ? returnKind ? [returnKind] : returnKinds : [view as Kind];
@@ -40,12 +42,19 @@ export function Documents({ view, open, edit, create, markPaid, copyLink }: {
   const documents = [...rows, ...(records.data?.related ?? []).filter(item => !rows.some(row => row.id === item.id))];
   const busy = records.isPending || records.isPlaceholderData;
 
-  async function markPaidInList(doc: BillingDocument) {
+  async function updateStatus(doc: BillingDocument, status: Status) {
+    if (statusRequests.current.has(doc.id)) return;
+    statusRequests.current.add(doc.id);
+    setPendingStatuses(new Set(statusRequests.current));
     setActionError("");
     try {
-      await markPaid(doc);
+      await changeStatus(doc, status);
+      await records.refetch({ cancelRefetch: false });
     } catch (error) {
       setActionError(error instanceof Error ? error.message : "Could not update " + doc.number + ".");
+    } finally {
+      statusRequests.current.delete(doc.id);
+      setPendingStatuses(new Set(statusRequests.current));
     }
   }
 
@@ -74,12 +83,13 @@ export function Documents({ view, open, edit, create, markPaid, copyLink }: {
       {actionError && <p className="worklist-error form-error" role="alert">{actionError}</p>}
       {listError && <p className="worklist-error form-error" role="alert">Could not save the selected view. Try again.</p>}
       {records.isError ? <p className="empty-line form-error" role="alert">{records.error.message}</p> : records.isPending ? <p className="empty-line">Loading transactions…</p> :
-        rows.length ? mode === "worklist" ? <DocumentWorklist rows={rows} documents={documents} today={today}
-        actions={{ open, edit, createFrom: create, markPaid: markPaidInList, copyLink }} /> : <div className="table-scroll"><table className="data-table">
+        rows.length ? mode === "worklist" ? <DocumentWorklist rows={rows} documents={documents} today={today} pendingStatuses={pendingStatuses}
+        actions={{ open, edit, createFrom: create, changeStatus: updateStatus, copyLink }} /> : <div className="table-scroll"><table className="data-table">
         <thead><tr><th>Document</th><th>Party</th><th>Date</th><th>Status</th><th className="align-right">Amount</th><th><span className="sr-only">Actions</span></th></tr></thead>
         <tbody>{rows.map(doc => <tr key={doc.id}>
           <td><button type="button" className="doc-link" onClick={() => open(doc)}><KindIcon kind={doc.kind} /><span><b>{doc.number}</b><small>{kinds[doc.kind].name}{doc.reference ? " · " + doc.reference : ""}</small></span></button></td>
-          <td>{doc.party.name}</td><td className="nowrap">{dateLabel(doc.date)}</td><td><StatusBadge status={convertedDocuments(doc, documents).length ? "Converted" : doc.status} overdue={doc.status === "Unpaid" && !!doc.due && doc.due < today} /></td>
+          <td>{doc.party.name}</td><td className="nowrap">{dateLabel(doc.date)}</td><td><DocumentStatus doc={doc} today={today}
+            converted={convertedDocuments(doc, documents).length > 0} pending={pendingStatuses.has(doc.id)} change={status => void updateStatus(doc, status)} /></td>
           <td className="amount align-right">{money(totals(doc).total)}</td>
           <td><Button variant="ghost" size="icon" aria-label={"Open " + doc.number} onClick={() => open(doc)}><ChevronRight size={17} /></Button></td>
         </tr>)}</tbody></table></div> : <EmptyState title={query || status || page ? "No matching documents" : "No documents here yet"} text={query || status || page ? "Try a different search or page." : "Add a document to start building this register."} action={query || status || page ? <Button variant="outline" onClick={() => { setQuery(""); setStatus(""); setPage(0); }}>Clear filters</Button> : <Button variant="outline" onClick={() => create(defaultKind)}><Plus size={16} /> Create document</Button>} />}
@@ -88,9 +98,9 @@ export function Documents({ view, open, edit, create, markPaid, copyLink }: {
   </div>;
 }
 
-export function DocumentDetail({ doc, workspace, open, edit, create, changeStatus, copyLink }: {
+export function DocumentDetail({ doc, workspace, open, edit, create, changeStatus, savingStatus, copyLink }: {
   doc: BillingDocument; workspace: Workspace; open: (doc: BillingDocument) => void; edit: () => void;
-  create: (kind: Kind) => void; changeStatus: (status: Status) => Promise<void>; copyLink: () => void;
+  create: (kind: Kind) => void; changeStatus: (status: Status) => Promise<void>; savingStatus: boolean; copyLink: () => void;
 }) {
   const related = relatedDocuments(doc, workspace.documents);
   const source = related.find(item => item.id === doc.sourceId);
@@ -99,34 +109,29 @@ export function DocumentDetail({ doc, workspace, open, edit, create, changeStatu
   const actions = suggestedActions(doc, workspace.documents);
   const converted = convertedDocuments(doc, workspace.documents).length > 0;
   const [error, setError] = useState("");
-  const [paying, setPaying] = useState(false);
-
-  async function markPaid() {
-    setPaying(true);
+  async function updateStatus(status: Status) {
     setError("");
     try {
-      await changeStatus("Paid");
+      await changeStatus(status);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not update the status.");
-    } finally {
-      setPaying(false);
     }
   }
 
   return <div className="detail-document">
     <header className="dialog-heading detail-heading">
       <KindIcon kind={doc.kind} /><div><DialogTitle>{doc.number}</DialogTitle><DialogDescription>{kinds[doc.kind].name} · {dateLabel(doc.date)}</DialogDescription></div>
-      <StatusBadge status={converted ? "Converted" : doc.status} overdue={doc.status === "Unpaid" && !!doc.due && doc.due < dateKey()} />
+      <DocumentStatus doc={doc} converted={converted} pending={savingStatus} change={status => void updateStatus(status)} />
     </header>
     <div className="detail-tools">
-      <Button variant="outline" size="sm" onClick={edit}><Pencil size={15} /> Edit</Button>
+      <Button variant="outline" size="sm" disabled={savingStatus} onClick={edit}><Pencil size={15} /> Edit</Button>
       <Button variant="outline" size="sm" onClick={() => window.print()}><Printer size={15} /> Print / PDF</Button>
       <Button variant="outline" size="sm" onClick={copyLink}><Copy size={15} /> Copy reference link</Button>
-      {doc.status === "Unpaid" && <Button size="sm" disabled={paying} onClick={() => void markPaid()}><Check size={16} /> {paying ? "Saving…" : "Mark paid"}</Button>}
+      {doc.status === "Unpaid" && <Button size="sm" disabled={savingStatus} onClick={() => void updateStatus("Paid")}><Check size={16} /> {savingStatus ? "Saving…" : "Mark paid"}</Button>}
     </div>
     <div className="detail-body">
       {error && <p className="form-error" role="alert">{error}</p>}
-      {actions.length > 0 && <div className="detail-next"><span>Quick actions</span><div>{actions.map((kind, index) => <Button key={kind} variant={index === 0 ? "accent" : "outline"} size="sm" onClick={() => create(kind)}>{documentActionName(kind, doc.kind)}<ArrowRight size={14} /></Button>)}</div></div>}
+      {actions.length > 0 && <div className="detail-next"><span>Quick actions</span><div>{actions.map((kind, index) => <Button key={kind} variant={index === 0 ? "accent" : "outline"} size="sm" disabled={savingStatus} onClick={() => create(kind)}>{documentActionName(kind, doc.kind)}<ArrowRight size={14} /></Button>)}</div></div>}
       <div className="print-heading"><strong>{doc.company.name}</strong><span className="printed-address">{doc.company.address}</span>{doc.company.gstin && <span>GSTIN {doc.company.gstin}</span>}<h1>{kinds[doc.kind].name} · {doc.number}</h1><span>{dateLabel(doc.date)}</span>{source && <span>Source document {source.number}</span>}</div>
       <div className="detail-meta">
         <div><span>{doc.party.role === "supplier" ? "SUPPLIER BILLING ADDRESS" : "BILL TO"}</span><b>{doc.party.name}</b>

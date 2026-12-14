@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { ArrowRight, Check, ChevronRight, CircleHelp, Command, LogOut, Menu, Plus, Search, Settings2, X } from "lucide-react";
-import { allKinds, classificationLabel, kinds, matches, returnKinds, type BillingDocument, type Company, type Kind, type Party, type Product, type Workspace } from "@/lib/billing";
+import { allKinds, classificationLabel, kinds, matches, returnKinds, type BillingDocument, type Company, type Kind, type Party, type Product, type Status, type Workspace } from "@/lib/billing";
 import { useBillingAnalytics, useDirectoryPage, useDocumentContext, useDocumentPage, useLookupQuery } from "@/lib/billing-queries";
+import { BillingConnectionError } from "@/lib/supabase/request";
 import { useDraftQuery, useEditorDrafts, useSaveCompany, useSaveDocument, useSaveMaster, useWorkspace } from "@/lib/workspace";
 import { Brand, KindIcon, navigation, viewNames, WorkspaceAvatar, type View } from "./billing-ui";
 import { Directory, MasterEditor, Settings, type DirectoryView, type MasterRequest } from "./directory";
@@ -133,6 +134,7 @@ function WorkspaceShell({ workspace, account }: { workspace: Workspace; account:
   const [modal, setModal] = useState<Modal | null>(null);
   const [mobile, setMobile] = useState(false);
   const [toast, setToast] = useState("");
+  const statusRequests = useRef(new Map<string, Promise<void>>());
   const context = useDocumentContext(route.id);
   const detail = context.data?.doc;
   const overview = useBillingAnalytics(route.view === "overview");
@@ -183,6 +185,7 @@ function WorkspaceShell({ workspace, account }: { workspace: Workspace; account:
   }
 
   function close() {
+    if (documentMutation.isPending || masterMutation.isPending) return;
     if (modal) setModal(null);
     else if (route.id) navigate({ view: route.view }, true);
   }
@@ -206,13 +209,22 @@ function WorkspaceShell({ workspace, account }: { workspace: Workspace; account:
     setToast(saved.number + " saved");
   }
 
-  async function markPaidFromList(doc: BillingDocument) {
-    const saved = await documentMutation.mutateAsync({ doc: { ...doc, status: "Paid" } });
-    setToast(saved.number + " marked paid");
+  function changeDocumentStatus(doc: BillingDocument, status: Status) {
+    const pending = statusRequests.current.get(doc.id);
+    if (pending) return pending;
+    const request = documentMutation.mutateAsync({ doc: { ...doc, status } })
+      .then(saved => { setToast(saved.number + " marked " + saved.status.toLowerCase()); })
+      .catch(error => {
+        if (error instanceof BillingConnectionError) throw new Error("Could not confirm the status change. Check the current status before trying again.");
+        throw error;
+      })
+      .finally(() => { statusRequests.current.delete(doc.id); });
+    statusRequests.current.set(doc.id, request);
+    return request;
   }
 
-  async function saveMaster(item: Party | Product) {
-    await masterMutation.mutateAsync(item);
+  async function saveMaster(item: Party | Product, openingStock?: number) {
+    await masterMutation.mutateAsync({ item, openingStock });
     setModal(null);
     setToast(item.name + " saved");
   }
@@ -253,12 +265,13 @@ function WorkspaceShell({ workspace, account }: { workspace: Workspace; account:
         </div>
       </header>
       <main id="main" className="workspace-main" tabIndex={-1}>
-        {view === "overview" ? <Overview workspace={{ ...workspace, documents: overview.data ?? [] }} go={go} create={start} createReturn={() => setModal({ type: "return" })} open={open} resumeDrafts={openDrafts} />
+        {view === "overview" ? <Overview workspace={{ ...workspace, documents: overview.data ?? [] }} go={go} create={start} createReturn={() => setModal({ type: "return" })} open={open} resumeDrafts={openDrafts}
+          activity={{ loading: overview.isPending, error: overview.error?.message, retry: () => void overview.refetch() }} />
           : view === "gst" ? <GstReports open={open} />
           : view === "settings" ? <Settings company={workspace.company} save={saveCompany} />
           : directory ? <Directory key={view} view={view} edit={id => editMaster({ view, id })} />
           : <Documents key={view} view={view} open={open} edit={editDocument} create={start}
-            markPaid={markPaidFromList} copyLink={doc => void copyLink(doc)} />}
+            changeStatus={changeDocumentStatus} copyLink={doc => void copyLink(doc)} />}
       </main>
     </div>
     <Dialog open={!!(modal || route.id)} onOpenChange={isOpen => { if (!isOpen) close(); }}>
@@ -268,7 +281,7 @@ function WorkspaceShell({ workspace, account }: { workspace: Workspace; account:
           : modal?.type === "search" ? <GlobalSearch open={open} master={editMaster} start={start} drafts={openDrafts} />
           : modal?.type === "drafts" ? <DraftPicker resume={request => setModal({ type: "editor", request })} />
           : modal?.type === "create" || modal?.type === "return" ? <CreatePicker returnsOnly={modal.type === "return"} transaction={start} master={view => editMaster({ view })} drafts={openDrafts} />
-          : detail ? <DocumentDetail key={detail.id} doc={detail} workspace={{ ...workspace, documents: [detail, ...(context.data?.related ?? [])] }} open={open} edit={() => editDocument(detail)} create={kind => start(kind, detail.id)} changeStatus={status => saveDocument({ ...detail, status })} copyLink={() => void copyLink(detail)} />
+          : detail ? <DocumentDetail key={detail.id} doc={detail} workspace={{ ...workspace, documents: [detail, ...(context.data?.related ?? [])] }} open={open} edit={() => editDocument(detail)} create={kind => start(kind, detail.id)} changeStatus={status => changeDocumentStatus(detail, status)} savingStatus={documentMutation.isPending && documentMutation.variables?.doc.id === detail.id} copyLink={() => void copyLink(detail)} />
           : <header className="dialog-heading"><div><DialogTitle>{context.isPending ? "Loading document" : "Document unavailable"}</DialogTitle>
             <DialogDescription>{context.error?.message ?? (context.isPending ? "Looking up the document." : "Check the reference and workspace.")}</DialogDescription></div><CircleHelp size={20} /></header>}
       </DialogContent>
@@ -284,10 +297,10 @@ export function BillingApp() {
 function WorkspaceLoader({ account }: { account: WorkspaceAccount }) {
   const workspace = useWorkspace();
   const drafts = useDraftQuery();
-  if (workspace.isError || drafts.isError) return <WorkspaceMessage title="Could not load billing data">
+  if ((!workspace.data && workspace.isError) || (!drafts.data && drafts.isError)) return <WorkspaceMessage title="Could not load billing data">
     <p role="alert">{workspace.error?.message ?? drafts.error?.message}</p>
     <Button onClick={() => { void workspace.refetch(); void drafts.refetch(); }}>Try again</Button>
   </WorkspaceMessage>;
-  if (workspace.isPending || drafts.isPending) return <WorkspaceMessage title="Loading billing data" />;
+  if (!workspace.data || !drafts.data) return <WorkspaceMessage title="Loading billing data" />;
   return <WorkspaceShell workspace={workspace.data} account={account} />;
 }

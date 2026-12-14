@@ -4,11 +4,14 @@ import { createContext, createElement, useContext, type ReactNode } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { BillingDocument, Company, Party, Product, Workspace } from "./billing";
+import { BillingConnectionError, isTemporaryFailure } from "./supabase/request";
 
 export type EditorDraft = { key: string; doc: BillingDocument; updatedAt: number };
 export type DocumentListMode = "worklist" | "table";
 export type Organization = { id: string; profile: Company };
 export type Scope = { client: SupabaseClient; organizationId: string; userId: string };
+export type Stock = { product_id: string; unit: string; quantity: number; revision: number };
+type StockChange = { revision: number; change: number; balance: number; reason: string | null; document: { number: string } | null };
 
 const WorkspaceContext = createContext<Scope | null>(null);
 export function WorkspaceScope({ value, children }: { value: Scope; children: ReactNode }) {
@@ -29,8 +32,11 @@ const draftsKey = (scope: Scope) => ["billing", scope.userId, scope.organization
 const layoutKey = (scope: Scope) => ["billing", scope.userId, scope.organizationId, "list-view"] as const;
 const writeScope = (scope: Scope) => ({ id: "billing:" + scope.userId + ":" + scope.organizationId });
 
-export function checked<T>(result: { data: T | null; error: { message: string } | null }): T {
-  if (result.error) throw new Error(result.error.message);
+export function checked<T>(result: { data: T | null; status?: number; error: { message: string; code?: string } | null }): T {
+  if (result.error) {
+    if (isTemporaryFailure(result.status, result.error.code)) throw new BillingConnectionError();
+    throw new Error(result.error.message);
+  }
   return result.data as T;
 }
 
@@ -44,9 +50,10 @@ export function useOrganizations(client: SupabaseClient, userId: string) {
 export function useCreateOrganization(client: SupabaseClient, userId: string) {
   const cache = useQueryClient();
   return useMutation({
-    mutationFn: async ({ name, state }: { name: string; state: string }) =>
-      checked<string>(await client.rpc("billing_create_organization", { p_name: name, p_state: state })),
-    onSuccess: () => cache.invalidateQueries({ queryKey: orgKey(userId) }),
+    mutationFn: async ({ name, state, requestId }: { name: string; state: string; requestId: string }) =>
+      checked<string>(await client.rpc("billing_create_organization", { p_name: name, p_state: state, p_request_id: requestId })),
+    retry: (count, error) => count < 1 && error instanceof BillingConnectionError,
+    onSuccess: () => { void cache.invalidateQueries({ queryKey: orgKey(userId) }); },
   });
 }
 
@@ -118,10 +125,17 @@ export function useSaveDocument() {
   const cache = useQueryClient();
   return useMutation({
     scope: writeScope(scope),
-    mutationFn: async ({ doc, draftKey }: { doc: BillingDocument; draftKey?: string }) => checked<BillingDocument>(await scope.client.rpc("billing_save_document", {
-      p_org: scope.organizationId, p_id: doc.id || draftKey, p_document: doc,
-      p_revision: doc.revision ?? null, p_draft_key: draftKey ?? null,
-    })),
+    mutationFn: async ({ doc, draftKey }: { doc: BillingDocument; draftKey?: string }) => {
+      const result = await scope.client.rpc("billing_save_document", {
+        p_org: scope.organizationId, p_id: doc.id || draftKey, p_document: doc,
+        p_revision: doc.revision ?? null, p_draft_key: draftKey ?? null,
+      });
+      if (result.error && isTemporaryFailure(result.status, result.error.code)) {
+        throw new BillingConnectionError("Bay53 could not confirm the save. Use Retry save to check and finish this same document.");
+      }
+      return checked<BillingDocument>(result);
+    },
+    retry: (count, error) => count < 1 && error instanceof BillingConnectionError,
     onSuccess: (saved, { draftKey }) => {
       cache.setQueryData<{ doc: BillingDocument; related: BillingDocument[] }>(documentKey(scope, saved.id), current => ({
         doc: saved, related: current?.related ?? [],
@@ -130,7 +144,7 @@ export function useSaveDocument() {
       void cache.invalidateQueries({ queryKey: dataKey(scope) });
       void cache.invalidateQueries({ queryKey: draftsKey(scope) });
     },
-    onError: () => cache.invalidateQueries({ queryKey: dataKey(scope) }),
+    onError: () => { void cache.invalidateQueries({ queryKey: dataKey(scope) }); },
   });
 }
 
@@ -138,13 +152,58 @@ export function useSaveMaster() {
   const scope = useScope();
   const cache = useQueryClient();
   return useMutation({
-    mutationFn: async (item: Party | Product) => {
+    scope: writeScope(scope),
+    mutationFn: async ({ item, openingStock }: { item: Party | Product; openingStock?: number }) => {
       const table = "sku" in item ? "billing_products" : "billing_parties";
-      const result = await scope.client.from(table).upsert({ organization_id: scope.organizationId, id: item.id, data: item }, { onConflict: "organization_id,id" });
+      const result = openingStock === undefined
+        ? await scope.client.from(table).upsert({ organization_id: scope.organizationId, id: item.id, data: item }, { onConflict: "organization_id,id" })
+        : await scope.client.rpc("billing_create_stock_product", {
+          p_org: scope.organizationId, p_id: item.id, p_product: item, p_opening_quantity: openingStock,
+        });
       if ("sku" in item && result.error?.code === "23505") throw new Error("This SKU is already used by another product.");
       checked(result);
     },
-    onSuccess: () => cache.invalidateQueries({ queryKey: dataKey(scope) }),
+    onSuccess: () => { void cache.invalidateQueries({ queryKey: dataKey(scope) }); },
+  });
+}
+
+export function useStock(productIds: string[]) {
+  const scope = useScope();
+  return useQuery({
+    queryKey: [...dataKey(scope), "stock", productIds],
+    queryFn: async ({ signal }) => checked<Stock[]>(await scope.client.from("billing_stock").select("product_id,unit,quantity,revision")
+      .eq("organization_id", scope.organizationId).in("product_id", productIds).abortSignal(signal)),
+    enabled: productIds.length > 0,
+  });
+}
+
+export function useStockHistory(productId: string, enabled: boolean) {
+  const scope = useScope();
+  return useQuery({
+    queryKey: [...dataKey(scope), "stock", "history", productId],
+    queryFn: async ({ signal }) => checked<StockChange[]>(await scope.client.from("billing_stock_changes")
+      .select("revision,change,balance,reason,document:billing_documents(number)")
+      .eq("organization_id", scope.organizationId).eq("product_id", productId).order("revision", { ascending: false }).limit(8)
+      .abortSignal(signal).overrideTypes<StockChange[], { merge: false }>()),
+    enabled,
+  });
+}
+
+export function useCountStock() {
+  const scope = useScope();
+  const cache = useQueryClient();
+  return useMutation({
+    scope: writeScope(scope),
+    mutationFn: async ({ productId, quantity, revision, countId, reason }: {
+      productId: string; quantity: number; revision: number; countId: string; reason: string;
+    }) => checked<Stock>(await scope.client.rpc("billing_count_stock", {
+      p_org: scope.organizationId, p_product: productId, p_quantity: quantity, p_revision: revision, p_count_id: countId, p_reason: reason,
+    })),
+    retry: (count, error) => count < 1 && error instanceof BillingConnectionError,
+    onSuccess: value => {
+      cache.setQueryData<Stock[]>([...dataKey(scope), "stock", [value.product_id]], [value]);
+      void cache.invalidateQueries({ queryKey: [...dataKey(scope), "stock"] });
+    },
   });
 }
 

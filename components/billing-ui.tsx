@@ -1,5 +1,5 @@
 import { ArrowDownLeft, BadgeIndianRupee, FileMinus2, FilePlus2, FileText, LayoutDashboard, NotebookPen, Package, ReceiptText, RotateCcw, ShoppingBag, Truck, UsersRound } from "lucide-react";
-import { kinds, type BillingDocument, type Kind, type Workspace } from "@/lib/billing";
+import { dateKey, kinds, statusOptions, type BillingDocument, type Kind, type Status, type Workspace } from "@/lib/billing";
 
 export type View = "overview" | "activity" | Kind | "returns" | "customers" | "suppliers" | "products" | "gst" | "settings";
 export const viewNames: Record<View, string> = {
@@ -47,6 +47,26 @@ export function documentActionName(kind: Kind, from: Kind) {
 export function StatusBadge({ status, overdue }: { status: BillingDocument["status"] | "Converted"; overdue?: boolean }) {
   const display = overdue ? "Overdue" : status;
   return <span className={"status status-" + display.toLowerCase()}><i />{display}</span>;
+}
+
+export function DocumentStatus({ doc, converted, pending, change, today = dateKey() }: {
+  doc: BillingDocument; converted: boolean; pending: boolean; change: (status: Status) => void; today?: string;
+}) {
+  if (doc.kind !== "quote" || converted) return <StatusBadge status={converted ? "Converted" : doc.status}
+    overdue={doc.status === "Unpaid" && !!doc.due && doc.due < today} />;
+
+  const options = statusOptions(doc.kind);
+  return <label className="quote-status-picker">
+    <span>Change status</span>
+    <select aria-label={"Change status for " + doc.number} value={pending ? "" : doc.status} disabled={pending}
+      onChange={event => {
+        const selected = options.find(status => status === event.target.value);
+        if (selected && selected !== doc.status) change(selected);
+      }}>
+      {pending && <option value="">Saving…</option>}
+      {options.map(status => <option key={status} value={status}>{status}</option>)}
+    </select>
+  </label>;
 }
 
 export function EmptyState({ title, text, action }: { title: string; text: string; action?: React.ReactNode }) {

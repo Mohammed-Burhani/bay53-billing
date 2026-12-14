@@ -128,7 +128,17 @@ export function useBillingAnalytics(enabled: boolean, month?: string) {
         following.push(...await collectDocuments((offset, last) => documentRows(scope).in("source_id", sourceIds.slice(from, from + 80))
           .in("kind", ["sale", "invoice"]).neq("status", "Void").order("id").range(offset, last).abortSignal(signal)));
       }
-      return [...new Map([...inputs, ...following].map(doc => [doc.id, doc])).values()];
+      const earlier: BillingDocument[] = [];
+      if (end) {
+        const inPeriod = new Set(inputs.map(doc => doc.id));
+        const conversionSources = [...new Set(inputs.flatMap(doc => doc.kind === "invoice" && doc.sourceId && !inPeriod.has(doc.sourceId) ? [doc.sourceId] : []))];
+        for (let from = 0; from < conversionSources.length; from += 80) {
+          const sources = checked<{ data: BillingDocument }[]>(await documentRows(scope).eq("kind", "sale")
+            .in("id", conversionSources.slice(from, from + 80)).abortSignal(signal));
+          earlier.push(...sources.map(row => row.data));
+        }
+      }
+      return [...new Map([...inputs, ...following, ...earlier].map(doc => [doc.id, doc])).values()];
     },
     enabled,
   });
