@@ -2,20 +2,48 @@
 
 Bay53 is a Next.js billing workspace for quotations, sales, invoices, purchases, returns, credit and debit notes, and GST summaries.
 
-## Set up Supabase
+## Resume on a new machine
 
-1. From the project’s **API Keys** settings, copy the project URL and publishable key into `.env.local` using [.env.example](./.env.example) as a template. The application uses the signed-in user’s token with row-level security.
-2. With the Supabase CLI authorized for the project, link it and apply versioned migrations.
+Install Git, Node.js 24, and Bun. The Bun version is declared in [package.json](./package.json).
 
-   ```sh
-   supabase link --project-ref xghyqptyvatpductvted
-   supabase db push
-   ```
+```sh
+git clone --branch main https://github.com/Mohammed-Burhani/bay53-billing.git
+cd bay53-billing
+bun install --frozen-lockfile
+```
 
-3. In Supabase Auth, enable email/password sign-in and add the exact application origin plus `/auth/callback` to the redirect allow list. The local default is `http://localhost:3000/auth/callback`. The callback supports both PKCE codes and email token hashes. Follow the [Supabase Next.js Auth guide](https://supabase.com/docs/guides/auth/server-side/nextjs) when customizing email templates.
-4. Run `bun install` and `bun dev`. Open [localhost:3000](http://localhost:3000/), create or sign in to a Supabase account, then create a billing workspace.
+1. Copy [.env.example](./.env.example) to `.env.local`. The template targets the existing Supabase project `xghyqptyvatpductvted`. Copy its **publishable key** from the Supabase Dashboard into `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`. The app only needs the project URL and publishable key. Keep `.env.local`, service-role keys, and database passwords out of Git.
+2. Run `bun dev` and open [localhost:3000](http://localhost:3000/). Sign in with the same email/password account to continue in your existing organization. An additional account needs its own organization membership. Creating an organization starts an empty workspace. Cloud drafts and the Worklist/Table preference follow your account within the organization. Browser-only records from the original prototype require a separate import.
+3. For a fresh coding session, open the clone and start with [AGENTS.md](./AGENTS.md). To restore the pinned Leon design skill, run `npx skills install --frozen-lockfile --agent codex` at the repo root. [Skills CLI install reference](https://github.com/vercel-labs/skills/blob/main/docs/commands.md).
 
-A workspace starts empty. Earlier browser-only prototype records need a separate data migration. Drafts and the Worklist/Table preference follow the signed-in account within each workspace.
+## Supabase environments
+
+The shared project already has migrations `20261212125246` and `20261212132514`. Running the app against it requires no migration step. Use an isolated Supabase project or branch for schema changes or test billing records. Update both values in `.env.local` to target that environment.
+
+For an authorized schema update, install the Supabase CLI, sign in with `supabase login`, and run the following. Replace `PROJECT_REF` with the intended environment’s reference and review the dry run before applying.
+
+```sh
+supabase link --project-ref PROJECT_REF
+supabase migration list
+supabase db push --dry-run
+supabase db push
+```
+
+For new environments, enable email/password sign-in and allow the exact callback URL for each app origin. For `bun dev`, use `http://localhost:3000/auth/callback`. The hosted project’s Auth settings are managed in the Dashboard. The callback handles both PKCE codes and token hashes. [Supabase Next.js Auth guide](https://supabase.com/docs/guides/auth/server-side/nextjs).
+
+Supabase dashboard, CLI, and optional Codex MCP access are authenticated separately from the billing app. Reconnect them on the new machine as needed. [Supabase MCP setup](https://supabase.com/docs/guides/ai-tools/mcp).
+
+## Continue development
+
+| Area | Entry point |
+| --- | --- |
+| App shell, navigation, and global search | [components/billing-app.tsx](./components/billing-app.tsx) |
+| Auth sessions and email confirmation | [proxy.ts](./proxy.ts), [app/auth/callback/route.ts](./app/auth/callback/route.ts) |
+| Billing rules, conversions, totals, and snapshots | [lib/billing.ts](./lib/billing.ts) |
+| React Query reads and writes | [lib/billing-queries.ts](./lib/billing-queries.ts), [lib/workspace.ts](./lib/workspace.ts) |
+| Database schema, RLS, numbering, and RPCs | [supabase/migrations/](./supabase/migrations/) |
+
+Run `bun run lint` and `bun run build` before publishing. For billing changes, use a test workspace to check draft recovery, quotation conversion, mixed-unit invoice printing, linked returns, duplicate supplier references, and access from a separate organization. For query changes, check search and paging in both the transaction registers and editor pickers.
 
 ## Billing workflow
 

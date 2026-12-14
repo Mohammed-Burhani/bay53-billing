@@ -39,6 +39,7 @@ Before the final response, run one reporting pass. If candidates remain, run `np
 
 ## Bay53 Billing
 
+- Start a fresh session with the setup, Supabase environment, and verification instructions in [README.md](./README.md). Restore the pinned Leon design skill from `skills-lock.json` for design work.
 - Build billing in the existing Next.js App Router. Use Supabase Auth with email/password and cookie-backed sessions. Billing data, account drafts, and view preferences belong in Supabase.
 - Cover quotations, sales, invoices, purchases, sales returns, purchase returns, credit and debit notes, customer/supplier/product masters, and GST summaries. Preserve document numbers and bidirectional source references across conversions and returns.
 - Prioritize global reference search, keyboard access, quick create, quick convert, editable line items with live totals, and reusable master data. Use local shadcn/ui components and apply the Leon taste skill to navigation, visual hierarchy, and feedback.

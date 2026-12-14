@@ -41,3 +41,7 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# Agent skill install artifacts
+/.agents/skills/design-taste-frontend/
+/.claude/skills/design-taste-frontend/
