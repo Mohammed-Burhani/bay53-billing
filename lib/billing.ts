@@ -38,16 +38,18 @@ export function billingUnitKey(unit: string) {
 }
 export type Product = {
   id: string; name: string; sku: string; hsn: string; price: number; gst: number; unit: string;
-  classifications?: Classifications; alternateUnits?: UnitConversion[];
+  description?: string; classifications?: Classifications; alternateUnits?: UnitConversion[];
 };
 export type Line = {
   id: string; productId: string; name: string; hsn: string; unit: string; quantity: number; price: number; discount: number; gst: number;
-  gstUnconfirmed?: boolean; rateUnconfirmed?: boolean;
+  description?: string; gstUnconfirmed?: boolean; rateUnconfirmed?: boolean;
   sourceLineId?: string; sku?: string; classifications?: Classifications;
   baseUnit?: string; basePrice?: number; unitFactor?: number; alternateUnits?: UnitConversion[];
 };
 export type Company = { name: string; gstin: string; state: string; address: string };
-export type BillingDocument = {
+export const paymentModes = { cash: "Cash", bank: "Bank", cheque: "Cheque", upi: "UPI" } as const;
+export type InvoicePayment = { paidOn?: string; paymentMode?: keyof typeof paymentModes; paymentReference?: string };
+export type BillingDocument = InvoicePayment & {
   id: string; number: string; kind: Kind; party: Party; company: Company; date: string; due: string;
   revision?: number;
   status: Status; place: string; taxMode: "exclusive" | "inclusive"; lines: Line[];
@@ -111,7 +113,7 @@ export const initialStatus = (kind: Kind) => kind === "quote" ? "Draft" : status
 
 export function lineFromProduct(product: Product, id: string = crypto.randomUUID()): Line {
   return {
-    id, productId: product.id, name: product.name, hsn: product.hsn, sku: product.sku, unit: product.unit,
+    id, productId: product.id, name: product.name, description: product.description, hsn: product.hsn, sku: product.sku, unit: product.unit,
     quantity: 1, price: product.price, discount: 0, gst: product.gst, baseUnit: product.unit,
     basePrice: product.price, unitFactor: 1, alternateUnits: product.alternateUnits ?? [], classifications: product.classifications ?? {},
   };

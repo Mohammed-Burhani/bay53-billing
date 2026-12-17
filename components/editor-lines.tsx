@@ -28,6 +28,9 @@ function EditorLine({ doc, line, index, max, locked, update, remove, duplicate, 
     <div className="item-row-main">
       <div className="item-description">
         <label className="field">{name}<input aria-label={name + " name"} required placeholder="Item or service name" value={line.name} readOnly={locked} onChange={event => update({ ...line, name: event.target.value })} /></label>
+        {doc.kind === "invoice" ? <label className="field item-description-field">Description<textarea aria-label={name + " description"}
+          rows={2} maxLength={1000} value={line.description ?? ""} onChange={event => update({ ...line, description: event.target.value })} /></label>
+          : line.description && <small className="line-description">{line.description}</small>}
         {metadata && <small>{metadata}</small>}
       </div>
       <label className="field item-quantity">Qty<input aria-label={name + " quantity"} id={"quantity-" + line.id} required type="number" min=".001" max={max} step=".001" value={line.quantity || ""}

@@ -11,6 +11,26 @@ export type DocumentListMode = "worklist" | "table";
 export type Organization = { id: string; profile: Company };
 export type Scope = { client: SupabaseClient; organizationId: string; userId: string };
 export type Stock = { product_id: string; unit: string; quantity: number; revision: number };
+export type StockShortage = { productId: string; name: string; unit: string; available: string; required: string; balance: string };
+export type DocumentSave = { doc: BillingDocument; draftKey?: string; stockShortageApproval?: StockShortage[] };
+
+export class StockShortageError extends Error {
+  constructor(readonly shortages: StockShortage[]) {
+    super("Review the stock shortages before posting.");
+  }
+}
+
+function readStockShortages(details: string): StockShortage[] | undefined {
+  try {
+    const shortages: unknown = JSON.parse(details);
+    if (Array.isArray(shortages) && shortages.length && shortages.every(item =>
+      item && ["productId", "name", "unit", "available", "required", "balance"].every(key => typeof item[key] === "string"))) {
+      return shortages;
+    }
+  } catch {
+    return undefined;
+  }
+}
 type StockChange = { revision: number; change: number; balance: number; reason: string | null; document: { number: string } | null };
 
 const WorkspaceContext = createContext<Scope | null>(null);
@@ -125,13 +145,18 @@ export function useSaveDocument() {
   const cache = useQueryClient();
   return useMutation({
     scope: writeScope(scope),
-    mutationFn: async ({ doc, draftKey }: { doc: BillingDocument; draftKey?: string }) => {
+    mutationFn: async ({ doc, draftKey, stockShortageApproval }: DocumentSave) => {
       const result = await scope.client.rpc("billing_save_document", {
-        p_org: scope.organizationId, p_id: doc.id || draftKey, p_document: doc,
+        p_org: scope.organizationId, p_id: doc.id || draftKey,
+        p_document: stockShortageApproval ? { ...doc, stockShortageApproval } : doc,
         p_revision: doc.revision ?? null, p_draft_key: draftKey ?? null,
       });
       if (result.error && isTemporaryFailure(result.status, result.error.code)) {
         throw new BillingConnectionError("Bay53 could not confirm the save. Use Retry save to check and finish this same document.");
+      }
+      if (result.error?.hint === "bay53_stock_shortage") {
+        const shortages = readStockShortages(result.error.details);
+        if (shortages) throw new StockShortageError(shortages);
       }
       return checked<BillingDocument>(result);
     },

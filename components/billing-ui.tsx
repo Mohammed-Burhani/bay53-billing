@@ -1,12 +1,14 @@
-import { ArrowDownLeft, BadgeIndianRupee, FileMinus2, FilePlus2, FileText, LayoutDashboard, NotebookPen, Package, ReceiptText, RotateCcw, ShoppingBag, Truck, UsersRound } from "lucide-react";
+import { ArrowDownLeft, BadgeIndianRupee, BookOpen, FileMinus2, FilePlus2, FileText, LayoutDashboard, NotebookPen, Package, ReceiptText, RotateCcw, ShoppingBag, Truck, UsersRound } from "lucide-react";
+import { useId, useRef, useState } from "react";
 import { dateKey, kinds, statusOptions, type BillingDocument, type Kind, type Status, type Workspace } from "@/lib/billing";
+import { Button } from "./ui/button";
 
-export type View = "overview" | "activity" | Kind | "returns" | "customers" | "suppliers" | "products" | "gst" | "settings";
+export type View = "overview" | "activity" | Kind | "returns" | "customers" | "suppliers" | "products" | "gst" | "ledger" | "settings";
 export const viewNames: Record<View, string> = {
   overview: "Overview", activity: "All transactions", quote: "Quotations", sale: "Sales", invoice: "Invoices",
   purchase: "Purchases", returns: "Returns & notes", salesReturn: "Sales returns", purchaseReturn: "Purchase returns",
   credit: "Credit notes", debit: "Debit notes", customers: "Customers", suppliers: "Suppliers", products: "Products",
-  gst: "GST reports", settings: "Workspace settings",
+  gst: "GST reports", ledger: "Ledger reports", settings: "Workspace settings",
 };
 
 export const kindIcons = {
@@ -23,7 +25,7 @@ export const navigation = [
   { label: "DIRECTORY", items: [
     { id: "customers", icon: UsersRound }, { id: "suppliers", icon: Truck }, { id: "products", icon: Package },
   ] },
-  { label: "INSIGHTS", items: [{ id: "gst", icon: BadgeIndianRupee }] },
+  { label: "INSIGHTS", items: [{ id: "gst", icon: BadgeIndianRupee }, { id: "ledger", icon: BookOpen }] },
 ] as const;
 
 export function Mark({ className = "" }: { className?: string }) {
@@ -52,21 +54,43 @@ export function StatusBadge({ status, overdue }: { status: BillingDocument["stat
 export function DocumentStatus({ doc, converted, pending, change, today = dateKey() }: {
   doc: BillingDocument; converted: boolean; pending: boolean; change: (status: Status) => void; today?: string;
 }) {
-  if (doc.kind !== "quote" || converted) return <StatusBadge status={converted ? "Converted" : doc.status}
-    overdue={doc.status === "Unpaid" && !!doc.due && doc.due < today} />;
+  const id = useId();
+  const control = useRef<HTMLSelectElement>(null);
+  const [selection, setSelection] = useState<{ value: Status; status: Status; revision?: number } | null>(null);
+  const overdue = doc.status === "Unpaid" && !!doc.due && doc.due < today;
+  if (converted) return <StatusBadge status="Converted" />;
 
   const options = statusOptions(doc.kind);
-  return <label className="quote-status-picker">
-    <span>Change status</span>
-    <select aria-label={"Change status for " + doc.number} value={pending ? "" : doc.status} disabled={pending}
+  const selected = selection?.status === doc.status && selection.revision === doc.revision ? selection.value : doc.status;
+  const changed = selected !== doc.status;
+  function apply() {
+    if (pending || !changed) return;
+    setSelection(null);
+    control.current?.focus();
+    change(selected);
+  }
+
+  return <div className="document-status-picker">
+    <label htmlFor={id}>Change status</label>
+    <select id={id} ref={control} aria-label={"Change status for " + doc.number} aria-describedby={id + "-help"}
+      className={overdue && !pending && !changed ? "status-overdue" : undefined}
+      value={pending ? "" : selected} aria-disabled={pending || undefined} aria-busy={pending || undefined}
+      onMouseDown={event => { if (pending) event.preventDefault(); }}
+      onKeyDown={event => {
+        if (pending && event.key !== "Tab" && !event.ctrlKey && !event.metaKey) event.preventDefault();
+        if (event.key === "Escape" && changed) setSelection(null);
+      }}
       onChange={event => {
-        const selected = options.find(status => status === event.target.value);
-        if (selected && selected !== doc.status) change(selected);
+        const value = options.find(status => status === event.target.value);
+        if (!pending && value) setSelection({ value, status: doc.status, revision: doc.revision });
       }}>
       {pending && <option value="">Saving…</option>}
-      {options.map(status => <option key={status} value={status}>{status}</option>)}
+      {options.map(status => <option key={status} value={status}>{status === "Unpaid" && overdue ? "Overdue" : status}</option>)}
     </select>
-  </label>;
+    {changed && !pending && <Button type="button" variant="outline" size="sm" aria-label={"Apply " + selected + " to " + doc.number} onClick={apply}>Apply</Button>}
+    <span className="sr-only" id={id + "-help"}>Choose a status, then press Apply.</span>
+    {pending && <span className="sr-only" role="status">Saving status for {doc.number}</span>}
+  </div>;
 }
 
 export function EmptyState({ title, text, action }: { title: string; text: string; action?: React.ReactNode }) {

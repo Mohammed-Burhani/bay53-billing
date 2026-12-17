@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, type FormEvent } from "react";
+import { useId, useRef, useState, type FormEvent } from "react";
 import { ArrowRight, Building2, Package, Pencil, Plus, Save, Search, Trash2, Truck, UsersRound } from "lucide-react";
 import { billingUnitKey, classificationFields, classificationLabel, formatQuantity, money, stateNames, type Classifications, type Company, type Party, type Product } from "@/lib/billing";
 import { registerPageSize, useDirectoryPage, useDirectoryRecord, useLookupQuery, type DirectoryType } from "@/lib/billing-queries";
@@ -17,7 +17,12 @@ const labels = { customers: "customer", suppliers: "supplier", products: "produc
 const icons = { customers: UsersRound, suppliers: Truck, products: Package };
 export type MasterRequest = { view: DirectoryView; id?: string; quick?: { name?: string; openingStock?: string } };
 
-export function Directory({ view, edit }: { view: DirectoryView; edit: (id?: string) => void }) {
+function StockBalance({ quantity, unit }: { quantity: number; unit: string }) {
+  const balance = formatQuantity(quantity) + " " + unit;
+  return quantity < 0 ? <span className="stock-negative">{balance} · Short by {formatQuantity(-quantity)} {unit}</span> : balance;
+}
+
+export function Directory({ view, edit }: { view: DirectoryView; edit: (id?: string, name?: string) => void }) {
   const [text, setText] = useState("");
   const [page, setPage] = useState(0);
   const query = useLookupQuery(text);
@@ -37,42 +42,49 @@ export function Directory({ view, edit }: { view: DirectoryView; edit: (id?: str
       {result.isError ? <p className="empty-line form-error" role="alert">{result.error.message}</p> : result.isPending ? <p className="empty-line">Loading {view}…</p> :
         rows.length ? <div className="table-scroll"><table className="data-table"><thead><tr><th>Name</th><th>{isProduct ? "SKU / HSN" : "GSTIN"}</th><th>{isProduct ? "Billing units" : "State"}</th><th>{isProduct ? "Base rate / GST" : "Contact"}</th>{isProduct && <th>Stock on hand</th>}<th><span className="sr-only">Actions</span></th></tr></thead>
         <tbody>{rows.map(item => <tr key={item.id}>
-          <td><button type="button" className="doc-link" onClick={() => edit(item.id)}><span className="kind-icon tone-lime"><Icon size={17} /></span><span><b>{item.name}</b>{"sku" in item && classificationLabel(item) && <small>{classificationLabel(item)}</small>}</span></button></td>
+          <td><button type="button" className="doc-link" onClick={() => edit(item.id, item.name)}><span className="kind-icon tone-lime"><Icon size={17} /></span><span><b>{item.name}</b>{"sku" in item && classificationLabel(item) && <small>{classificationLabel(item)}</small>}</span></button></td>
           {"sku" in item ? <><td>{item.sku || "—"}{item.hsn && <small className="block">HSN {item.hsn}</small>}</td><td>{[item.unit, ...(item.alternateUnits ?? []).map(entry => entry.unit)].join(", ")}</td><td className="nowrap">{money(item.price)} · {item.gst}%</td></> : <><td className="nowrap">{item.gstin || "Unregistered"}</td><td>{stateNames[item.state]}</td><td>{item.email || item.phone || "—"}</td></>}
-          {isProduct && <td>{stock.isPending ? "Loading…" : stock.isError ? "Unavailable" : balances.has(item.id) ? balances.get(item.id)!.quantity + " " + balances.get(item.id)!.unit : "Untracked"}</td>}
-          <td><Button variant="ghost" size="icon" aria-label={"Edit " + item.name} onClick={() => edit(item.id)}><Pencil size={16} /></Button></td>
+          {isProduct && <td>{stock.isPending ? "Loading…" : stock.isError ? "Unavailable" : balances.has(item.id) ? <StockBalance {...balances.get(item.id)!} /> : "Untracked"}</td>}
+          <td><Button variant="ghost" size="icon" aria-label={"Edit " + item.name} onClick={() => edit(item.id, item.name)}><Pencil size={16} /></Button></td>
         </tr>)}</tbody></table></div> : <EmptyState title={"No " + view + (text ? " match this search" : " yet")} text={text ? "Try a name, GSTIN, SKU, or classification." : "Add a record to reuse it in your billing documents."} action={<Button variant="outline" onClick={() => { if (text) { setText(""); setPage(0); } else edit(); }}>{text ? "Clear search" : "Add " + labels[view]}</Button>} />}
       <Pagination page={page} total={result.data?.total ?? 0} size={registerPageSize} setPage={setPage} busy={busy} />
     </section>
   </div>;
 }
 
-type MasterProps = { company: Company; request: MasterRequest; save: (item: Party | Product, openingStock?: number) => Promise<void>; cancel: () => void };
+type MasterProps = { company: Company; request: MasterRequest; save: (item: Party | Product, openingStock?: number) => Promise<void>; cancel: () => void; inWorkspace?: boolean };
 
 export function MasterEditor(props: MasterProps) {
   const record = useDirectoryRecord(props.request.view, props.request.id);
+  const Title = props.inWorkspace ? "h2" : DialogTitle;
+  const Description = props.inWorkspace ? "p" : DialogDescription;
   if (props.request.id && (record.isPending || record.isError || !record.data)) {
-    return <header className="dialog-heading"><div><DialogTitle>{record.isPending ? "Loading record" : "Record unavailable"}</DialogTitle>
-      <DialogDescription>{record.error?.message ?? (record.isPending ? "Opening details from the directory." : "This record could not be found in the current workspace.")}</DialogDescription></div></header>;
+    return <header className="dialog-heading"><div><Title>{record.isPending ? "Loading record" : "Record unavailable"}</Title>
+      <Description>{record.error?.message ?? (record.isPending ? "Opening details from the directory." : "This record could not be found in the current workspace.")}</Description></div></header>;
   }
   return <MasterFields {...props} item={record.data ?? undefined} />;
 }
 
-function MasterFields({ company, request, item, save, cancel }: MasterProps & { item?: Party | Product }) {
+function MasterFields({ company, request, item, save, cancel, inWorkspace }: MasterProps & { item?: Party | Product }) {
   const { view, id, quick } = request;
   const product = item && "sku" in item ? item : undefined;
   const party = item && "role" in item ? item : undefined;
   const conversionsOnly = !!quick && !!id && !!product;
+  const showDescription = !conversionsOnly || !product.description?.trim();
   const [state, setState] = useState(party?.state ?? company.state);
   const [base, setBase] = useState(product?.unit ?? "pcs");
   const [trackStock, setTrackStock] = useState(!id && view === "products");
   const [units, setUnits] = useState(() => (product?.alternateUnits ?? []).map((unit, index) => ({ ...unit, factor: String(unit.factor), key: String(index) })));
   const [error, setError] = useState("");
+  const [descriptionError, setDescriptionError] = useState(false);
+  const descriptionErrorId = useId();
   const [pending, setPending] = useState(false);
   const submitting = useRef(false);
   const recordId = useRef(request.id);
   const Icon = icons[view];
   const label = quick && view === "products" ? "item" : labels[view];
+  const Title = inWorkspace ? "h2" : DialogTitle;
+  const Description = inWorkspace ? "p" : DialogDescription;
 
   function chooseBase(unit: string) {
     setBase(unit);
@@ -86,6 +98,12 @@ function MasterFields({ company, request, item, save, cancel }: MasterProps & { 
     const read = (key: string) => String(fields.get(key) ?? "").trim();
     const name = conversionsOnly ? product.name : read("name");
     if (!name) return setError("Enter a name.");
+    const description = showDescription ? read("description") : product.description;
+    if (view === "products" && !description) {
+      setDescriptionError(true);
+      event.currentTarget.querySelector<HTMLTextAreaElement>('textarea[name="description"]')?.focus();
+      return;
+    }
     recordId.current ??= crypto.randomUUID();
     const savedId = recordId.current;
     submitting.current = true;
@@ -108,7 +126,7 @@ function MasterFields({ company, request, item, save, cancel }: MasterProps & { 
           else delete classifications[key];
         }
         const openingStock = trackStock ? Number(read("opening")) : undefined;
-        await save({ id: savedId, name, sku: conversionsOnly ? product.sku : read("sku"), hsn: conversionsOnly ? product.hsn : read("hsn"),
+        await save({ id: savedId, name, description, sku: conversionsOnly ? product.sku : read("sku"), hsn: conversionsOnly ? product.hsn : read("hsn"),
           unit, price: conversionsOnly ? product.price : Number(read("price")), gst: conversionsOnly ? product.gst : Number(read("gst")),
           alternateUnits, classifications }, openingStock);
       } else {
@@ -130,13 +148,17 @@ function MasterFields({ company, request, item, save, cancel }: MasterProps & { 
 
   return <>
     <header className="dialog-heading"><span className="kind-icon tone-lime"><Icon size={19} /></span><div>
-      <DialogTitle>{conversionsOnly ? "Edit billing conversions" : (id ? "Edit " : "Add ") + label}</DialogTitle>
-      <DialogDescription>{conversionsOnly ? product.name : quick ? "Save this to your directory and use it on the current bill." : view === "products"
-        ? "Set the price, stock unit, and other billing units." : "Save details for future documents."}</DialogDescription></div></header>
+      <Title>{conversionsOnly ? "Unit Conversion" : (id ? "Edit " : "Add ") + label}</Title>
+      <Description>{conversionsOnly ? product.name : quick ? "Save this to your directory and use it on the current bill." : view === "products"
+        ? "Set the price, stock unit, and other billing units." : "Save details for future documents."}</Description></div></header>
     {product && !quick && <ProductStock product={product} />}
     <form onSubmit={submit}><fieldset className="master-fields" disabled={pending}>
       {!conversionsOnly && <label className="field span-2">Name<input required autoFocus name="name" maxLength={120} defaultValue={item?.name ?? quick?.name?.slice(0, 120)} /></label>}
       {view === "products" ? <>
+        {showDescription && <label className="field span-2">Description<textarea required name="description" rows={2} maxLength={1000} defaultValue={product?.description}
+          aria-invalid={descriptionError || undefined} aria-describedby={descriptionError ? descriptionErrorId : undefined}
+          onChange={() => setDescriptionError(false)} />
+          {descriptionError && <small className="form-error" id={descriptionErrorId} role="alert">Enter an item description.</small>}</label>}
         {!conversionsOnly && <><label className="field">Stock unit<UnitField label="Stock unit" value={base} onChange={chooseBase} /></label>
         <label className="field">Price per {base} (₹)<input required name="price" type="number" step=".01" min="0" max="999999999" defaultValue={product?.price} /></label>
         <label className="field">GST rate (%)<input required name="gst" type="number" step=".01" min="0" max="100" defaultValue={product?.gst} /></label>
@@ -150,7 +172,7 @@ function MasterFields({ company, request, item, save, cancel }: MasterProps & { 
         {!quick && <section className="product-classifications span-2"><h3>Classifications</h3><div>
           {(Object.entries(classificationFields) as [keyof Classifications, string][]).map(([key, label]) => <label className="field" key={key}>{label}<input name={key} maxLength={80} defaultValue={product?.classifications?.[key]} /></label>)}
         </div></section>}
-        <section className="unit-master span-2"><div className="line-heading"><h3>Billing conversions</h3><Button variant="outline" size="sm" type="button" onClick={() => setUnits([...units, { key: crypto.randomUUID(), unit: "", factor: "" }])}><Plus size={15} /> Add billing unit</Button></div>
+        <section className="unit-master span-2"><div className="line-heading">{!conversionsOnly && <h3>Unit Conversion</h3>}<Button variant="outline" size="sm" type="button" onClick={() => setUnits([...units, { key: crypto.randomUUID(), unit: "", factor: "" }])}><Plus size={15} /> Add billing unit</Button></div>
           <p>Stock stays in {base}. Add another unit if you buy or sell this item differently. For example, if 1 onion weighs 0.12 kg, enter 0.12 for 1 piece.</p>
           {units.map((entry, index) => <div className="unit-master-row" key={entry.key}>
             <label className="field">Billing unit<UnitField label={"Billing unit " + (index + 1)} value={entry.unit} exclude={[base, ...units.filter((_, i) => i !== index).map(unit => unit.unit)].map(billingUnitKey)}
@@ -205,7 +227,7 @@ function ProductStock({ product }: { product: Product }) {
   return <section className="editor-section">
     <h3>Stock on hand</h3>
     {stock.isPending ? <p>Loading stock…</p> : stock.isError ? <Button type="button" variant="outline" size="sm" onClick={() => void stock.refetch()}>Retry loading stock</Button>
-      : <p>{balance ? balance.quantity + " " + balance.unit + " available" : "Stock tracking is off. Record a physical count to turn it on."}</p>}
+      : <p>{balance ? <><StockBalance {...balance} />{balance.quantity >= 0 && " available"}</> : "Stock tracking is off. Record a physical count to turn it on."}</p>}
     {count ? <form onSubmit={submitCount}>
       <div className="editor-fields">
         <label className="field">Count in {balance?.unit ?? product.unit}<input type="number" min="0" max="999999999" step=".000000001" required

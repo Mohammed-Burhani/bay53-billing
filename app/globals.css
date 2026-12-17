@@ -51,8 +51,8 @@ button, a { -webkit-tap-highlight-color: transparent; }
 .brand-numerals { color: var(--lime); }
 .brand small { display: block; margin-top: 7px; font: 470 10px/1 var(--body); letter-spacing: .06em; color: #c0cbb7; }
 
-.app-shell { min-height: 100vh; display: grid; grid-template-columns: 222px minmax(0, 1fr); }
-.sidebar { position: sticky; top: 0; height: 100dvh; display: flex; flex-direction: column; background: #1d271d; color: #d5dfd1; min-width: 0; padding: 0 15px; overflow-y: auto; scrollbar-width: thin; }
+.app-shell { --workspace-tabs-height: 51px; min-height: 100vh; display: grid; grid-template-columns: 222px minmax(0, 1fr); grid-template-rows: auto 1fr; }
+.sidebar { position: sticky; top: var(--workspace-tabs-height); height: calc(100dvh - var(--workspace-tabs-height)); display: flex; flex-direction: column; background: #1d271d; color: #d5dfd1; min-width: 0; padding: 0 15px; overflow-y: auto; scrollbar-width: thin; }
 .sidebar-brand { display: flex; justify-content: space-between; align-items: center; height: 85px; min-height: 73px; padding: 0 11px; }
 .sidebar-brand > button:first-child { padding: 5px 0; }
 .nav-group { margin-bottom: 22px; }
@@ -74,7 +74,7 @@ button, a { -webkit-tap-highlight-color: transparent; }
 .sidebar .ui-icon { width: 34px; }
 .mobile-nav-close, .toolbar-menu, .nav-scrim { display: none; }
 .workspace { min-width: 0; }
-.toolbar { position: sticky; z-index: 5; top: 0; min-height: 68px; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 0 34px; border-bottom: 1px solid #e8ebe3; background: #fcfdf9; }
+.toolbar { position: sticky; z-index: 5; top: var(--workspace-tabs-height); min-height: 68px; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 0 34px; border-bottom: 1px solid #e8ebe3; background: #fcfdf9; }
 .toolbar-location, .toolbar-actions { display: flex; align-items: center; gap: 12px; }
 .toolbar-location { color: var(--muted); font-size: 12px; }
 .toolbar-location strong { color: var(--ink); font-weight: 650; }
