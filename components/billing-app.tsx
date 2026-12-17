@@ -12,7 +12,7 @@ import { DocumentEditor, type EditorRequest } from "./document-editor";
 import { DocumentDetail, Documents } from "./documents";
 import { GstReports } from "./gst-reports";
 import { Overview } from "./overview";
-import { DraftPicker, DraftShortcut } from "./saved-drafts";
+import { DraftButton, DraftDrawer } from "./saved-drafts";
 import { WorkspaceAuth, WorkspaceMessage, type WorkspaceAccount } from "./workspace-auth";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "./ui/dialog";
@@ -65,13 +65,13 @@ function Sidebar({ workspace, account, view, mobile, go, close }: {
   </>;
 }
 
-function CreatePicker({ returnsOnly, transaction, master, drafts }: { returnsOnly: boolean; transaction: (kind: Kind) => void; master: (view: DirectoryView) => void; drafts: () => void }) {
+function CreatePicker({ returnsOnly, transaction, master }: { returnsOnly: boolean; transaction: (kind: Kind) => void; master: (view: DirectoryView) => void }) {
   return <>
     <header className="dialog-heading"><div><DialogTitle>{returnsOnly ? "New return or note" : "Create new"}</DialogTitle><DialogDescription>{returnsOnly ? "Choose how to record this adjustment." : "Start a transaction or add something to your directory."}</DialogDescription></div></header>
     <div className="create-list">
       {(returnsOnly ? returnKinds : allKinds).map(kind => <button type="button" key={kind} onClick={() => transaction(kind)}><KindIcon kind={kind} /><b>{kinds[kind].name}</b><ArrowRight size={15} /></button>)}
     </div>
-    {!returnsOnly && <div className="create-masters"><DraftShortcut onClick={drafts} /><span>Add to directory</span><div>{(["customers", "suppliers", "products"] as const).map(view => <Button key={view} onClick={() => master(view)} size="sm" variant="outline"><Plus size={14} />{viewNames[view].slice(0, -1)}</Button>)}</div></div>}
+    {!returnsOnly && <div className="create-masters"><span>Add to directory</span><div>{(["customers", "suppliers", "products"] as const).map(view => <Button key={view} onClick={() => master(view)} size="sm" variant="outline"><Plus size={14} />{viewNames[view].slice(0, -1)}</Button>)}</div></div>}
   </>;
 }
 
@@ -135,6 +135,8 @@ function WorkspaceShell({ workspace, account }: { workspace: Workspace; account:
   const [mobile, setMobile] = useState(false);
   const [toast, setToast] = useState("");
   const statusRequests = useRef(new Map<string, Promise<void>>());
+  const draftButton = useRef<HTMLButtonElement>(null);
+  const openedFromDrafts = useRef(false);
   const context = useDocumentContext(route.id);
   const detail = context.data?.doc;
   const overview = useBillingAnalytics(route.view === "overview");
@@ -248,7 +250,11 @@ function WorkspaceShell({ workspace, account }: { workspace: Workspace; account:
 
   const view = route.view;
   const directory = view === "customers" || view === "suppliers" || view === "products";
-  const openDrafts = () => setModal({ type: "drafts" });
+  const dialogOpen = !!(modal || route.id);
+  function openDrafts() {
+    openedFromDrafts.current = true;
+    setModal({ type: "drafts" });
+  }
 
   return <div className="app-shell">
     <a href="#main" className="skip-link">Skip to workspace</a>
@@ -261,6 +267,7 @@ function WorkspaceShell({ workspace, account }: { workspace: Workspace; account:
         </div>
         <div className="toolbar-actions">
           <button type="button" className="search-trigger" onClick={() => setModal({ type: "search" })} aria-label="Search workspace"><Search size={16} /><span>Search workspace</span><kbd><Command size={11} /> K</kbd></button>
+          <DraftButton buttonRef={draftButton} open={modal?.type === "drafts"} feedbackPaused={dialogOpen} onClick={openDrafts} />
           <Button variant="accent" onClick={() => setModal({ type: "create" })}><Plus size={17} /><span>Create new</span></Button>
         </div>
       </header>
@@ -274,13 +281,19 @@ function WorkspaceShell({ workspace, account }: { workspace: Workspace; account:
             changeStatus={changeDocumentStatus} copyLink={doc => void copyLink(doc)} />}
       </main>
     </div>
-    <Dialog open={!!(modal || route.id)} onOpenChange={isOpen => { if (!isOpen) close(); }}>
-      <DialogContent className={modal?.type === "editor" ? "document-modal" : modal?.type === "search" ? "search-modal" : detail && !modal ? "document-modal print-modal" : "small-modal"}>
+    <Dialog open={dialogOpen} onOpenChange={isOpen => { if (!isOpen) close(); }}>
+      <DialogContent className={modal?.type === "drafts" ? "draft-drawer" : modal?.type === "editor" ? "document-modal"
+        : modal?.type === "search" ? "search-modal" : detail && !modal ? "document-modal print-modal" : "small-modal"} onCloseAutoFocus={event => {
+        if (!openedFromDrafts.current) return;
+        event.preventDefault();
+        openedFromDrafts.current = false;
+        draftButton.current?.focus();
+      }}>
         {modal?.type === "editor" ? <DocumentEditor key={modal.request.draftKey ?? modal.request.kind + (modal.request.id || modal.request.sourceId || "")} workspace={workspace} request={modal.request} onSave={saveDocument} onOpen={open} onCancel={close} />
           : modal?.type === "master" ? <MasterEditor key={modal.request.view + (modal.request.id || "")} company={workspace.company} request={modal.request} save={saveMaster} cancel={close} />
           : modal?.type === "search" ? <GlobalSearch open={open} master={editMaster} start={start} drafts={openDrafts} />
-          : modal?.type === "drafts" ? <DraftPicker resume={request => setModal({ type: "editor", request })} />
-          : modal?.type === "create" || modal?.type === "return" ? <CreatePicker returnsOnly={modal.type === "return"} transaction={start} master={view => editMaster({ view })} drafts={openDrafts} />
+          : modal?.type === "drafts" ? <DraftDrawer resume={request => setModal({ type: "editor", request })} />
+          : modal?.type === "create" || modal?.type === "return" ? <CreatePicker returnsOnly={modal.type === "return"} transaction={start} master={view => editMaster({ view })} />
           : detail ? <DocumentDetail key={detail.id} doc={detail} workspace={{ ...workspace, documents: [detail, ...(context.data?.related ?? [])] }} open={open} edit={() => editDocument(detail)} create={kind => start(kind, detail.id)} changeStatus={status => changeDocumentStatus(detail, status)} savingStatus={documentMutation.isPending && documentMutation.variables?.doc.id === detail.id} copyLink={() => void copyLink(detail)} />
           : <header className="dialog-heading"><div><DialogTitle>{context.isPending ? "Loading document" : "Document unavailable"}</DialogTitle>
             <DialogDescription>{context.error?.message ?? (context.isPending ? "Looking up the document." : "Check the reference and workspace.")}</DialogDescription></div><CircleHelp size={20} /></header>}
