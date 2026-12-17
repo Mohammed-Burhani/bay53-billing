@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useState } from "react";
 import { ArrowUpRight, Check, ChevronDown, Copy, Link2, Pencil, type LucideIcon } from "lucide-react";
 import { convertedDocuments, dateLabel, kinds, money, relatedDocuments, shiftedDate, suggestedActions, totals, type BillingDocument, type Kind, type Status } from "@/lib/billing";
 import { documentActionName, DocumentStatus, KindIcon, kindIcons } from "./billing-ui";
@@ -33,17 +33,16 @@ function WorklistRow({ doc, documents, today, expanded, toggle, actions, statusP
   else if (doc.status === "Void") primary = open;
   else primary = available.find(action => action.key === "invoice") ?? edit;
 
-  const detailId = "worklist-detail-" + doc.id;
+  const detailId = useId();
   const date = dateLabel(doc.date, { day: "numeric", month: "short", year: doc.date.slice(0, 4) === today.slice(0, 4) ? undefined : "numeric" });
   const PrimaryIcon = primary.icon;
   const dueLabel = doc.kind === "quote" ? "Valid until" : "Due";
   const showDue = doc.due && ["quote", "invoice", "purchase"].includes(doc.kind);
-  const quotation = doc.kind === "quote";
   const status = <DocumentStatus doc={doc} converted={!!converted} today={today} pending={statusPending}
     change={next => actions.changeStatus(doc, next)} />;
 
   return <li className="worklist-entry" data-expanded={expanded}>
-    <div className={quotation ? "worklist-row worklist-quote" : "worklist-row"}>
+    <div className="worklist-row">
       <button className="worklist-open" type="button" onClick={open.run} aria-label={"Open " + doc.number + " for " + doc.party.name}>
         <KindIcon kind={doc.kind} />
         <span className="worklist-identity">
@@ -51,10 +50,9 @@ function WorklistRow({ doc, documents, today, expanded, toggle, actions, statusP
           <small><strong>{doc.number}</strong><span aria-hidden="true">·</span><time dateTime={doc.date}>{date}</time></small>
         </span>
       </button>
-      {quotation && <div className="worklist-quote-status">{status}</div>}
+      <div className="worklist-status">{status}</div>
       <div className="worklist-amount">
         <strong>{money(totals(doc).total)}</strong>
-        {!quotation && status}
       </div>
       <div className="worklist-tools">
         <Button type="button" variant={primary.key === "paid" || primary.key === "invoice" ? "accent" : "outline"} size="sm" className="worklist-primary"
@@ -89,6 +87,7 @@ export function DocumentWorklist({ rows, documents, today, actions, pendingStatu
   rows: BillingDocument[]; documents: BillingDocument[]; today: string; actions: WorklistActions; pendingStatuses: ReadonlySet<string>;
 }) {
   const [expanded, setExpanded] = useState<string | null>(null);
+  const groupId = useId();
   const groups = { "Upcoming": [], "Today": [], "Last 7 days": [], "Earlier": [] } as Record<string, BillingDocument[]>;
   const recent = shiftedDate(today, -7);
   for (const doc of rows) {
@@ -99,8 +98,8 @@ export function DocumentWorklist({ rows, documents, today, actions, pendingStatu
   }
 
   return <div className="document-worklist">
-    {Object.entries(groups).map(([label, members], index) => members.length > 0 && <section key={label} className="worklist-group" aria-labelledby={"worklist-group-" + index}>
-      <h2 id={"worklist-group-" + index}><span>{label}</span><span className="worklist-count">{members.length}</span></h2>
+    {Object.entries(groups).map(([label, members], index) => members.length > 0 && <section key={label} className="worklist-group" aria-labelledby={groupId + index}>
+      <h2 id={groupId + index}><span>{label}</span><span className="worklist-count">{members.length}</span></h2>
       <ul>{members.map(doc => <WorklistRow key={doc.id} doc={doc} documents={documents} today={today} expanded={expanded === doc.id} statusPending={pendingStatuses.has(doc.id)}
         toggle={() => setExpanded(expanded === doc.id ? null : doc.id)} actions={actions} />)}</ul>
     </section>)}

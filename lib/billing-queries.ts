@@ -2,7 +2,8 @@
 
 import { useEffect, useState } from "react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
-import { addMonths, dateKey, shiftedDate, type BillingDocument, type Kind, type Party, type Product } from "./billing";
+import { addMonths, dateKey, shiftedDate, type BillingDocument, type Kind, type Party, type PartyRole, type Product } from "./billing";
+import { ledgerKinds } from "./ledger";
 import { checked, dataKey, documentKey, useScope, type Scope } from "./workspace";
 
 export type DirectoryType = "customers" | "suppliers" | "products";
@@ -74,6 +75,17 @@ async function collectDocuments(read: (from: number, to: number) => PromiseLike<
     items.push(...page.map(row => row.data));
     if (page.length < size) return items;
   }
+}
+
+export function useLedgerDocuments(role: PartyRole, through: string) {
+  const scope = useScope();
+  return useQuery({
+    queryKey: [...dataKey(scope), "ledger", role, through],
+    queryFn: ({ signal }) => collectDocuments((from, to) => documentRows(scope)
+      .in("kind", ledgerKinds[role]).neq("status", "Draft").neq("status", "Void")
+      .lte("issued_on", through).order("issued_on").order("id").range(from, to).abortSignal(signal)),
+    enabled: !!through,
+  });
 }
 
 export function useDocumentContext(id?: string) {

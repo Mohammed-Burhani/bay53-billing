@@ -2,7 +2,7 @@
 
 import { useRef, useState } from "react";
 import { ArrowRight, Check, ChevronRight, Copy, FileText, Link2, List, Pencil, Plus, Printer, Search, Table2 } from "lucide-react";
-import { classificationLabel, convertedDocuments, dateKey, dateLabel, kinds, lineTotals, money, relatedDocuments, returnKinds, stateNames, suggestedActions, taxRegion, totals, type BillingDocument, type Kind, type Status, type Workspace } from "@/lib/billing";
+import { classificationLabel, convertedDocuments, dateKey, dateLabel, kinds, lineTotals, money, paymentModes, relatedDocuments, returnKinds, stateNames, suggestedActions, taxRegion, totals, type BillingDocument, type Kind, type Status, type Workspace } from "@/lib/billing";
 import { registerPageSize, useDocumentPage, useLookupQuery } from "@/lib/billing-queries";
 import { useDocumentListMode } from "@/lib/workspace";
 import { documentActionName, DocumentStatus, EmptyState, KindIcon, viewNames, type View } from "./billing-ui";
@@ -10,7 +10,6 @@ import { TotalsPanel } from "./document-editor";
 import { DocumentWorklist } from "./document-worklist";
 import { Button } from "./ui/button";
 import { Pagination } from "./billing-lookup";
-import { DialogDescription, DialogTitle } from "./ui/dialog";
 
 const documentCopy: Partial<Record<View, string>> = {
   activity: "Every quotation, invoice, purchase, and adjustment in one list.",
@@ -21,9 +20,10 @@ const documentCopy: Partial<Record<View, string>> = {
   returns: "Record returns of goods and adjustments to existing bills.",
 };
 
-export function Documents({ view, open, edit, create, changeStatus, copyLink }: {
+export function Documents({ view, open, edit, create, changeStatus, copyLink, savingStatuses }: {
   view: View; open: (doc: BillingDocument) => void; edit: (doc: BillingDocument) => void;
-  create: (kind?: Kind, sourceId?: string) => void; changeStatus: (doc: BillingDocument, status: Status) => Promise<void>; copyLink: (doc: BillingDocument) => void;
+  create: (kind?: Kind, sourceId?: string) => void; changeStatus: (doc: BillingDocument, status: Status) => Promise<boolean>; copyLink: (doc: BillingDocument) => void;
+  savingStatuses: ReadonlySet<string>;
 }) {
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("");
@@ -31,7 +31,9 @@ export function Documents({ view, open, edit, create, changeStatus, copyLink }: 
   const [returnKind, setReturnKind] = useState<Kind | "">("");
   const [actionError, setActionError] = useState("");
   const statusRequests = useRef(new Set<string>());
-  const [pendingStatuses, setPendingStatuses] = useState<ReadonlySet<string>>(() => new Set());
+  const statusFilter = useRef<HTMLSelectElement>(null);
+  const [refreshingStatuses, setRefreshingStatuses] = useState<ReadonlySet<string>>(() => new Set());
+  const pendingStatuses = new Set([...refreshingStatuses, ...savingStatuses]);
   const { mode, setMode, error: listError } = useDocumentListMode();
   const today = dateKey();
   const kindsInView: Kind[] = view === "activity" ? Object.keys(kinds) as Kind[] : view === "returns" ? returnKind ? [returnKind] : returnKinds : [view as Kind];
@@ -43,18 +45,23 @@ export function Documents({ view, open, edit, create, changeStatus, copyLink }: 
   const busy = records.isPending || records.isPlaceholderData;
 
   async function updateStatus(doc: BillingDocument, status: Status) {
-    if (statusRequests.current.has(doc.id)) return;
+    if (statusRequests.current.has(doc.id) || savingStatuses.has(doc.id)) return;
+    const focusedControl = document.activeElement;
     statusRequests.current.add(doc.id);
-    setPendingStatuses(new Set(statusRequests.current));
+    setRefreshingStatuses(new Set(statusRequests.current));
     setActionError("");
     try {
-      await changeStatus(doc, status);
+      if (!await changeStatus(doc, status)) return;
       await records.refetch({ cancelRefetch: false });
+      window.requestAnimationFrame(() => {
+        const filter = statusFilter.current;
+        if (focusedControl && !focusedControl.isConnected && document.activeElement === document.body && !filter?.closest("[hidden]")) filter?.focus();
+      });
     } catch (error) {
       setActionError(error instanceof Error ? error.message : "Could not update " + doc.number + ".");
     } finally {
       statusRequests.current.delete(doc.id);
-      setPendingStatuses(new Set(statusRequests.current));
+      setRefreshingStatuses(new Set(statusRequests.current));
     }
   }
 
@@ -69,7 +76,7 @@ export function Documents({ view, open, edit, create, changeStatus, copyLink }: 
     <section className="panel" aria-busy={busy}>
       <header className="list-toolbar transaction-toolbar">
         <label className="list-search"><Search size={17} /><input type="search" aria-label="Filter transactions" placeholder="Number, party, reference, or item" value={query} onChange={event => { setQuery(event.target.value); setPage(0); }} /></label>
-        <select aria-label="Filter by status" value={status} onChange={event => { setStatus(event.target.value); setPage(0); }}>
+        <select ref={statusFilter} aria-label="Filter by status" value={status} onChange={event => { setStatus(event.target.value); setPage(0); }}>
           <option value="">All statuses</option>{["Draft", "Sent", "Accepted", "Unpaid", "Overdue", "Paid", "Completed", "Recorded", "Converted", "Void"].map(item => <option key={item}>{item}</option>)}
         </select>
         <div className="document-view-controls">
@@ -100,7 +107,7 @@ export function Documents({ view, open, edit, create, changeStatus, copyLink }: 
 
 export function DocumentDetail({ doc, workspace, open, edit, create, changeStatus, savingStatus, copyLink }: {
   doc: BillingDocument; workspace: Workspace; open: (doc: BillingDocument) => void; edit: () => void;
-  create: (kind: Kind) => void; changeStatus: (status: Status) => Promise<void>; savingStatus: boolean; copyLink: () => void;
+  create: (kind: Kind) => void; changeStatus: (status: Status) => Promise<boolean>; savingStatus: boolean; copyLink: () => void;
 }) {
   const related = relatedDocuments(doc, workspace.documents);
   const source = related.find(item => item.id === doc.sourceId);
@@ -120,7 +127,7 @@ export function DocumentDetail({ doc, workspace, open, edit, create, changeStatu
 
   return <div className="detail-document">
     <header className="dialog-heading detail-heading">
-      <KindIcon kind={doc.kind} /><div><DialogTitle>{doc.number}</DialogTitle><DialogDescription>{kinds[doc.kind].name} · {dateLabel(doc.date)}</DialogDescription></div>
+      <KindIcon kind={doc.kind} /><div><h2>{doc.number}</h2><p>{kinds[doc.kind].name} · {dateLabel(doc.date)}</p></div>
       <DocumentStatus doc={doc} converted={converted} pending={savingStatus} change={status => void updateStatus(status)} />
     </header>
     <div className="detail-tools">
@@ -131,6 +138,11 @@ export function DocumentDetail({ doc, workspace, open, edit, create, changeStatu
     </div>
     <div className="detail-body">
       {error && <p className="form-error" role="alert">{error}</p>}
+      {doc.status === "Paid" && <p className="detail-payment-date">
+        {doc.paidOn ? "Paid on " + dateLabel(doc.paidOn) : "Payment date unavailable. Use Edit to add it to the ledger."}
+        {doc.paymentMode && " · " + paymentModes[doc.paymentMode]}
+        {doc.paymentReference && " · Reference " + doc.paymentReference}
+      </p>}
       {actions.length > 0 && <div className="detail-next"><span>Quick actions</span><div>{actions.map((kind, index) => <Button key={kind} variant={index === 0 ? "accent" : "outline"} size="sm" disabled={savingStatus} onClick={() => create(kind)}>{documentActionName(kind, doc.kind)}<ArrowRight size={14} /></Button>)}</div></div>}
       <div className="print-heading"><strong>{doc.company.name}</strong><span className="printed-address">{doc.company.address}</span>{doc.company.gstin && <span>GSTIN {doc.company.gstin}</span>}<h1>{kinds[doc.kind].name} · {doc.number}</h1><span>{dateLabel(doc.date)}</span>{source && <span>Source document {source.number}</span>}</div>
       <div className="detail-meta">
@@ -141,7 +153,9 @@ export function DocumentDetail({ doc, workspace, open, edit, create, changeStatu
         <div><span>EXTERNAL REFERENCE</span><b>{doc.reference || "—"}</b><small>{doc.taxMode === "inclusive" ? "GST included in rates" : "GST added to rates"}</small></div>
       </div>
       <div className="table-scroll detail-lines"><table className="data-table"><thead><tr><th>Item</th><th>Qty</th><th>Unit rate</th><th>Disc.</th><th>GST</th><th className="align-right">Total</th></tr></thead>
-        <tbody>{doc.lines.map(line => <tr key={line.id}><td><b>{line.name}</b><small className="block">{[line.sku, classificationLabel(line)].filter(Boolean).join(" · ")}</small>
+        <tbody>{doc.lines.map(line => <tr key={line.id}><td><b>{line.name}</b>
+          {line.description && <small className="block line-description">{line.description}</small>}
+          <small className="block">{[line.sku, classificationLabel(line)].filter(Boolean).join(" · ")}</small>
           {line.hsn && <small className="block">HSN / SAC {line.hsn}</small>}</td><td>{line.quantity} {line.unit}{line.unitFactor !== undefined && line.unitFactor !== 1 && <small className="block">1 {line.unit} = {line.unitFactor} {line.baseUnit}</small>}</td>
           <td>{money(line.price)}</td><td>{line.discount}%</td><td>{line.gst}%</td><td className="align-right amount">{money(lineTotals(line, taxRegion(doc), doc.place, doc.taxMode).total)}</td></tr>)}</tbody></table>
       </div>
