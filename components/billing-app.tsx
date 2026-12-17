@@ -14,7 +14,7 @@ import { InvoicePaymentDialog } from "./invoice-payment";
 import { GstReports } from "./gst-reports";
 import { LedgerReports } from "./ledger-reports";
 import { Overview } from "./overview";
-import { DraftPicker, DraftShortcut } from "./saved-drafts";
+import { DraftButton, DraftDrawer } from "./saved-drafts";
 import { WorkspaceAuth, WorkspaceMessage, type WorkspaceAccount } from "./workspace-auth";
 import { activeWorkspaceTab, closeWorkspaceTab, documentTab, openWorkspaceTab, pageTab, replaceWorkspaceTab, tabButtonId, tabPanelId,
   WorkspaceTabBar, type WorkspaceTab, type WorkspaceTabsState } from "./workspace-tabs";
@@ -99,13 +99,13 @@ function Sidebar({ workspace, account, view, mobile, go, close }: {
   </>;
 }
 
-function CreatePicker({ returnsOnly, transaction, master, drafts }: { returnsOnly: boolean; transaction: (kind: Kind) => void; master: (view: DirectoryView) => void; drafts: () => void }) {
+function CreatePicker({ returnsOnly, transaction, master }: { returnsOnly: boolean; transaction: (kind: Kind) => void; master: (view: DirectoryView) => void }) {
   return <>
     <header className="dialog-heading"><div><DialogTitle>{returnsOnly ? "New return or note" : "Create new"}</DialogTitle><DialogDescription>{returnsOnly ? "Choose how to record this adjustment." : "Start a transaction or add something to your directory."}</DialogDescription></div></header>
     <div className="create-list">
       {(returnsOnly ? returnKinds : allKinds).map(kind => <button type="button" key={kind} onClick={() => transaction(kind)}><KindIcon kind={kind} /><b>{kinds[kind].name}</b><ArrowRight size={15} /></button>)}
     </div>
-    {!returnsOnly && <div className="create-masters"><DraftShortcut onClick={drafts} /><span>Add to directory</span><div>{(["customers", "suppliers", "products"] as const).map(view => <Button key={view} onClick={() => master(view)} size="sm" variant="outline"><Plus size={14} />{viewNames[view].slice(0, -1)}</Button>)}</div></div>}
+    {!returnsOnly && <div className="create-masters"><span>Add to directory</span><div>{(["customers", "suppliers", "products"] as const).map(view => <Button key={view} onClick={() => master(view)} size="sm" variant="outline"><Plus size={14} />{viewNames[view].slice(0, -1)}</Button>)}</div></div>}
   </>;
 }
 
@@ -390,6 +390,7 @@ function WorkspaceShell({ workspace, account }: { workspace: Workspace; account:
         </div>
         <div className="toolbar-actions">
           <button type="button" className="search-trigger" onClick={() => openPicker("search")} aria-label="Search workspace"><Search size={16} /><span>Search workspace</span><kbd><Command size={11} /> K</kbd></button>
+          <DraftButton open={picker === "drafts"} onClick={openDrafts} />
           <Button variant="accent" onClick={() => openPicker("create")}><Plus size={17} /><span>Create new</span></Button>
         </div>
       </header>
@@ -404,14 +405,14 @@ function WorkspaceShell({ workspace, account }: { workspace: Workspace; account:
       </main>
     </div>
     <Dialog open={!!picker} onOpenChange={isOpen => { if (!isOpen) setPicker(null); }}>
-      <DialogContent className={picker === "search" ? "search-modal" : undefined} onCloseAutoFocus={event => {
+      <DialogContent className={picker === "drafts" ? "draft-drawer" : picker === "search" ? "search-modal" : undefined} onCloseAutoFocus={event => {
         event.preventDefault();
         pickerOrigin.current?.focus();
         pickerOrigin.current = null;
       }}>
         {picker === "search" ? <GlobalSearch open={open} master={editMaster} start={start} drafts={openDrafts} />
-          : picker === "drafts" ? <DraftPicker resume={request => openEditor(request, (request.id ? "Edit " : "New ") + kinds[request.kind].name.toLowerCase())} />
-          : picker && <CreatePicker returnsOnly={picker === "return"} transaction={start} master={view => editMaster({ view })} drafts={openDrafts} />}
+          : picker === "drafts" ? <DraftDrawer openKeys={tabState.tabs.flatMap(tab => tab.type === "editor" && tab.request.draftKey ? [tab.request.draftKey] : [])} resume={openEditor} />
+          : picker && <CreatePicker returnsOnly={picker === "return"} transaction={start} master={view => editMaster({ view })} />}
       </DialogContent>
     </Dialog>
     {paymentInvoice && <InvoicePaymentDialog key={paymentInvoice.id} invoice={paymentInvoice}

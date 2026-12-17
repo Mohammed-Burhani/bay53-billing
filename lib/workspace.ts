@@ -119,8 +119,10 @@ export function useStoreDraft() {
       }, { onConflict: "organization_id,user_id,draft_key" }).select("updated_at").single());
       return { ...draft, updatedAt: Date.parse(row.updated_at) };
     },
-    onSuccess: draft => {
-      cache.setQueryData<EditorDraft[]>(draftsKey(scope), current => [draft, ...(current ?? []).filter(item => item.key !== draft.key)]);
+    onSuccess: async draft => {
+      const queryKey = draftsKey(scope);
+      await cache.cancelQueries({ queryKey });
+      cache.setQueryData<EditorDraft[]>(queryKey, current => [draft, ...(current ?? []).filter(item => item.key !== draft.key)]);
     },
   });
 }
