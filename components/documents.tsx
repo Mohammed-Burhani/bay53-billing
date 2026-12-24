@@ -2,14 +2,16 @@
 
 import { useRef, useState } from "react";
 import { ArrowRight, Check, ChevronRight, Copy, FileText, Link2, List, Pencil, Plus, Printer, Search, Table2 } from "lucide-react";
-import { classificationLabel, convertedDocuments, dateKey, dateLabel, kinds, lineTotals, money, paymentModes, relatedDocuments, returnKinds, stateNames, suggestedActions, taxRegion, totals, type BillingDocument, type Kind, type Status, type Workspace } from "@/lib/billing";
+import { cashReceipt, classificationLabel, convertedDocuments, dateKey, dateLabel, importedBillNumber, kinds, lineTotals, money, paymentModes, relatedDocuments, returnKinds, stateNames, suggestedActions, taxRegion, totals, type BillingDocument, type Company, type Kind, type Status, type Workspace } from "@/lib/billing";
 import { registerPageSize, useDocumentPage, useLookupQuery } from "@/lib/billing-queries";
-import { useDocumentListMode } from "@/lib/workspace";
+import { useDocumentListMode, type BillDuplicate } from "@/lib/workspace";
 import { documentActionName, DocumentStatus, EmptyState, KindIcon, viewNames, type View } from "./billing-ui";
 import { TotalsPanel } from "./document-editor";
 import { DocumentWorklist } from "./document-worklist";
 import { Button } from "./ui/button";
 import { Pagination } from "./billing-lookup";
+import { BillUploadActions, PostedBillActions } from "./bill-upload";
+import { BillPrintDialog } from "./bill-print";
 
 const documentCopy: Partial<Record<View, string>> = {
   activity: "Every quotation, invoice, purchase, and adjustment in one list.",
@@ -20,16 +22,18 @@ const documentCopy: Partial<Record<View, string>> = {
   returns: "Record returns of goods and adjustments to existing bills.",
 };
 
-export function Documents({ view, open, edit, create, changeStatus, copyLink, savingStatuses }: {
-  view: View; open: (doc: BillingDocument) => void; edit: (doc: BillingDocument) => void;
+export function Documents({ view, open, edit, create, changeStatus, copyLink, savingStatuses, company, active }: {
+  view: View; edit: (doc: BillingDocument) => void;
   create: (kind?: Kind, sourceId?: string) => void; changeStatus: (doc: BillingDocument, status: Status) => Promise<boolean>; copyLink: (doc: BillingDocument) => void;
-  savingStatuses: ReadonlySet<string>;
+  savingStatuses: ReadonlySet<string>; company: Company; active: boolean; open: (doc: BillDuplicate) => void;
 }) {
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("");
   const [page, setPage] = useState(0);
   const [returnKind, setReturnKind] = useState<Kind | "">("");
   const [actionError, setActionError] = useState("");
+  const [imports, setImports] = useState<BillingDocument[]>([]);
+  const [print, setPrint] = useState<BillingDocument | null>(null);
   const statusRequests = useRef(new Set<string>());
   const statusFilter = useRef<HTMLSelectElement>(null);
   const [refreshingStatuses, setRefreshingStatuses] = useState<ReadonlySet<string>>(() => new Set());
@@ -67,12 +71,19 @@ export function Documents({ view, open, edit, create, changeStatus, copyLink, sa
 
   return <div className="page-enter">
     <header className="page-heading"><div><div className="page-kicker"><i /> TRANSACTIONS</div><h1>{viewNames[view]}<span>.</span></h1><p>{documentCopy[view] ?? "Browse, edit, and reference your billing documents."}</p></div>
-      <Button variant="default" onClick={() => create(defaultKind)}><Plus size={17} />{defaultKind ? "New " + kinds[defaultKind].name.toLowerCase() : view === "returns" ? "New return or note" : "Create transaction"}</Button>
+      <div className="bill-register-actions">
+        {active && defaultKind && <BillUploadActions key={defaultKind} kind={defaultKind} company={company} onView={open} onPosted={setImports} />}
+        <Button variant="default" onClick={() => create(defaultKind)}><Plus size={17} />{defaultKind ? "New " + kinds[defaultKind].name.toLowerCase() : view === "returns" ? "New return or note" : "Create transaction"}</Button>
+      </div>
     </header>
     {view === "returns" && <div className="filter-tabs" aria-label="Return type">
       <button type="button" aria-pressed={!returnKind} onClick={() => { setReturnKind(""); setPage(0); }}>All returns & notes</button>
       {returnKinds.map(kind => <button key={kind} type="button" aria-pressed={returnKind === kind} onClick={() => { setReturnKind(kind); setPage(0); }}>{kinds[kind].plural}</button>)}
     </div>}
+    {imports.filter(doc => !defaultKind || doc.kind === defaultKind).map(doc =>
+      <PostedBillActions key={doc.id} doc={doc} view={() => open(doc)} print={() => setPrint(doc)}
+        reveal={rows.some(row => row.id === doc.id) ? undefined : () => { setQuery(doc.number); setStatus(""); setPage(0); }} />)}
+    {active && print && <BillPrintDialog doc={print} close={() => setPrint(null)} />}
     <section className="panel" aria-busy={busy}>
       <header className="list-toolbar transaction-toolbar">
         <label className="list-search"><Search size={17} /><input type="search" aria-label="Filter transactions" placeholder="Number, party, reference, or item" value={query} onChange={event => { setQuery(event.target.value); setPage(0); }} /></label>
@@ -116,6 +127,8 @@ export function DocumentDetail({ doc, workspace, open, edit, create, changeStatu
   const actions = suggestedActions(doc, workspace.documents);
   const converted = convertedDocuments(doc, workspace.documents).length > 0;
   const [error, setError] = useState("");
+  const [showReceipt, setShowReceipt] = useState(false);
+  const receipt = cashReceipt(doc);
   async function updateStatus(status: Status) {
     setError("");
     try {
@@ -133,9 +146,11 @@ export function DocumentDetail({ doc, workspace, open, edit, create, changeStatu
     <div className="detail-tools">
       <Button variant="outline" size="sm" disabled={savingStatus} onClick={edit}><Pencil size={15} /> Edit</Button>
       <Button variant="outline" size="sm" onClick={() => window.print()}><Printer size={15} /> Print / PDF</Button>
+      {receipt && <Button variant="outline" size="sm" onClick={() => setShowReceipt(true)}><Printer size={15} /> Cash receipt</Button>}
       <Button variant="outline" size="sm" onClick={copyLink}><Copy size={15} /> Copy reference link</Button>
       {doc.status === "Unpaid" && <Button size="sm" disabled={savingStatus} onClick={() => void updateStatus("Paid")}><Check size={16} /> {savingStatus ? "Saving…" : "Mark paid"}</Button>}
     </div>
+    {showReceipt && receipt && <BillPrintDialog doc={doc} receipt close={() => setShowReceipt(false)} />}
     <div className="detail-body">
       {error && <p className="form-error" role="alert">{error}</p>}
       {doc.status === "Paid" && <p className="detail-payment-date">
@@ -150,7 +165,10 @@ export function DocumentDetail({ doc, workspace, open, edit, create, changeStatu
           <small className="printed-address">{billAddress || "Billing address pending"}</small><small>{doc.party.gstin ? "GSTIN " + doc.party.gstin : "Unregistered"}</small></div>
         {shipAddress && <div><span>SHIP TO</span><small className="printed-address">{shipAddress}</small></div>}
         <div><span>PLACE OF SUPPLY</span><b>{stateNames[doc.place]}</b><small>{doc.due ? "Due " + dateLabel(doc.due) : "Dated " + dateLabel(doc.date)}</small></div>
-        <div><span>EXTERNAL REFERENCE</span><b>{doc.reference || "—"}</b><small>{doc.taxMode === "inclusive" ? "GST included in rates" : "GST added to rates"}</small></div>
+        <div><span>{doc.billImport ? "PRINTED BILL REFERENCE" : "EXTERNAL REFERENCE"}</span><b>{doc.reference || "—"}</b>
+          {doc.billImport && <small>Imported number {importedBillNumber(doc.reference)}</small>}
+          {doc.billImport?.order && <small>PO / order {doc.billImport.order}</small>}
+          <small>{doc.taxMode === "inclusive" ? "GST included in rates" : "GST added to rates"}</small></div>
       </div>
       <div className="table-scroll detail-lines"><table className="data-table"><thead><tr><th>Item</th><th>Qty</th><th>Unit rate</th><th>Disc.</th><th>GST</th><th className="align-right">Total</th></tr></thead>
         <tbody>{doc.lines.map(line => <tr key={line.id}><td><b>{line.name}</b>

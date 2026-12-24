@@ -47,6 +47,20 @@ Run `bun run lint` and `bun run build` before publishing. For billing changes, u
 
 Run [billing_safety.sql](./supabase/tests/billing_safety.sql) and [unit_conversions.sql](./supabase/tests/unit_conversions.sql) with `psql -v ON_ERROR_STOP=1` against an isolated migrated database. Both use authenticated roles and roll back their sample records.
 
+## Bill Upload
+
+Apply the migrations in filename order through [20261224120000_bill_upload_imports.sql](./supabase/migrations/20261224120000_bill_upload_imports.sql). This migration follows the invoice payment details migration and adds import review queries and transactional posting. Use an isolated Supabase project, branch, or local stack for the walkthrough and SQL tests.
+
+Set `GEMINI_API_KEY` in the Next.js server environment. `GEMINI_BILL_MODEL` is optional and defaults to `gemini-3.1-flash-lite`. Keep the key server-side. Without a Gemini key, users can still preview a file, save it locally, and enter its details manually. Configure the hosting proxy and runtime to accept 10 MB request bodies. [Gemini document processing](https://ai.google.dev/gemini-api/docs/document-processing).
+
+1. Open **Invoices** and choose **Bill Upload**. Take a photo or choose a single JPEG, PNG, WebP or PDF up to 10 MB. Confirm the original in the preview. Camera preview requires HTTPS or localhost and permission to use the camera.
+2. Use **Save draft** to capture bills consecutively. **Drafts (N)** beside **Bill Upload** stores and counts uploads in the current browser for this account, workspace and document kind. Ordinary editor drafts still appear in the workspace toolbar and sync through Supabase.
+3. Resume a draft and choose **Read with Gemini** to send that file to Gemini. Review its parties, items and amounts. Choose eligible source records and map their lines for linked returns or notes. Approving a new party or product adds it only when the bill is successfully created. New products created through Bill Upload start without stock tracking.
+4. Use **Save ready draft** for later, or **Confirm & create invoice** to post now. In **Drafts**, select reviewed invoices and use **Create selected invoices**. Independent bills continue if an earlier one fails. An interrupted save offers **Check saved result**. Use **View**, **Print**, or **Find in register** from the posted result. A paid cash invoice also has a printable **Cash receipt** in its detail view.
+5. For the reference sample, use a same-state invoice dated 22 March 2023 with reference `TC/2022-23/68309`, buyer JBM AUTO LTD, and 20 LTR of TINNER at ₹115 with 18% exclusive GST. The taxable amount is ₹2,300 and the total is ₹2,714. For historical samples, use a product whose stock tracking permits the document date. Bay53 prevents stock changes for bills dated before tracking began.
+
+Run `bun test`, `bun run lint`, `bunx tsc --noEmit`, and `bun run build`. Run [bill_upload_imports.sql](./supabase/tests/bill_upload_imports.sql) and [ledger_payment_dates.sql](./supabase/tests/ledger_payment_dates.sql) with `psql -v ON_ERROR_STOP=1` against the isolated database. The upload tests cover the reference sample, rollback, idempotent retry, directory reuse, duplicate references, charges, stock approval and organization isolation.
+
 ## Billing workflow
 
 1. Set the business details in **Settings** and add customers, suppliers, and products. Keep billing and shipping addresses on the customer record. Enter a description for each product. It appears below the item name on new document lines and in Print / PDF. Give each distinguishable model or variant a unique SKU and fill in the category, brand, size, color, and material as needed.
