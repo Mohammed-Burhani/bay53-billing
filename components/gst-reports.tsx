@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { ArrowDownToLine, ArrowDownRight, ArrowUpRight, CalendarDays, Landmark } from "lucide-react";
-import { addMonths, billableDocuments, crossPeriodSales, dateKey, dateLabel, direction, downloadCsv, isInward, kinds, lineTotals, money, taxRegion, totals, type BillingDocument } from "@/lib/billing";
+import { addMonths, billableDocuments, chargeLines, crossPeriodSales, dateKey, dateLabel, direction, downloadCsv, isInward, kinds, lineTotals, money, taxRegion, totals, type BillingDocument } from "@/lib/billing";
 import { registerPageSize, useBillingAnalytics } from "@/lib/billing-queries";
 import { EmptyState } from "./billing-ui";
 import { Button } from "./ui/button";
@@ -64,7 +64,7 @@ export function GstReports({ open }: { open: (doc: BillingDocument) => void }) {
     headings = ["HSN / SAC", "Supply", "GST %", ...taxColumns];
     const groups = new Map<string, Tax>();
     for (const doc of docs) {
-      for (const line of doc.lines) {
+      for (const line of [...doc.lines, ...chargeLines(doc)]) {
         const key = JSON.stringify([line.hsn || "Unspecified", isInward(doc.kind) ? "Inward" : "Outward", line.gst + "%"]);
         groups.set(key, add(groups.get(key) ?? empty(), lineTotals(line, taxRegion(doc), doc.place, doc.taxMode), direction(doc.kind)));
       }

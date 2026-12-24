@@ -5,6 +5,7 @@ set local role authenticated;
 select set_config('request.jwt.claim.sub', '483ff157-d35c-43db-be74-4b4594d26920', true);
 
 do $$
+<<scenario>>
 declare
   org uuid := '483ff157-9542-419e-a79d-2b0e9307cf2f';
   product_id uuid := gen_random_uuid();
@@ -24,11 +25,17 @@ declare
   returned jsonb;
   save_result jsonb;
   inventory public.billing_stock%rowtype;
+  other_product uuid := gen_random_uuid();
+  short_sale_id uuid := gen_random_uuid();
+  short_sale jsonb;
+  approval jsonb;
+  shortage_detail text;
+  shortage_hint text;
 begin
   assert public.billing_create_organization('Test shop', '27', org) = org;
   assert public.billing_create_organization('Test shop', '27', gen_random_uuid()) = org, 'Workspace retry created a duplicate';
   insert into public.billing_products values (org, product_id, jsonb_build_object(
-    'id', product_id, 'name', 'Paper', 'sku', 'PPR', 'price', 100, 'gst', 18, 'unit', 'pcs',
+    'id', product_id, 'name', 'Paper', 'description', 'A4 copier paper', 'sku', 'PPR', 'price', 100, 'gst', 18, 'unit', 'pcs',
     'alternateUnits', jsonb_build_array(jsonb_build_object('unit', 'box', 'factor', 10))));
   insert into public.billing_parties values
     (org, customer_id, jsonb_build_object('id', customer_id, 'role', 'customer', 'name', 'Customer', 'state', '27')),
@@ -62,7 +69,7 @@ begin
   exception when raise_exception then
     if sqlerrm not like 'This sale is already invoiced.%' then raise; end if;
   end;
-  marked_paid := invoice || '{"status":"Paid"}';
+  marked_paid := invoice || jsonb_build_object('status', 'Paid', 'paymentMode', 'cash', 'paidOn', example_date);
   save_result := public.billing_save_document(org, invoice_id, marked_paid, 1);
   assert save_result->>'revision' = '2';
   assert public.billing_save_document(org, invoice_id, marked_paid, 1) = save_result, 'Retry of a successful edit failed';
@@ -119,6 +126,54 @@ begin
   assert (select quantity from public.billing_stock) = 19, 'A rejected save changed stock';
   assert (select count(*) from public.billing_documents) = 5, 'A failed save left a document behind';
   assert (select count(*) from public.billing_stock_changes) = 5, 'Stock history includes duplicate or failed movements';
+
+  insert into public.billing_products values (org, other_product, jsonb_build_object(
+    'id', other_product, 'name', 'Tape', 'description', 'Clear packing tape', 'sku', 'TAPE', 'price', 10, 'gst', 18, 'unit', 'pcs'));
+  perform public.billing_count_stock(org, other_product, 1, 0, gen_random_uuid(), 'Opening count');
+  -- Two separate lines for Paper must be combined in its stock unit before comparing balances.
+  short_sale := draft || jsonb_build_object('lines', jsonb_build_array(line || '{"quantity":2}', line ||
+    jsonb_build_object('id', gen_random_uuid(), 'quantity', 1), jsonb_build_object(
+    'id', gen_random_uuid(), 'productId', other_product, 'name', 'Tape', 'unit', 'pcs', 'quantity', 3,
+    'price', 10, 'discount', 0, 'gst', 18)));
+  begin
+    perform public.billing_save_document(org, short_sale_id, short_sale);
+    raise exception 'Posted a sale without shortage approval';
+  exception when raise_exception then
+    get stacked diagnostics shortage_detail = pg_exception_detail, shortage_hint = pg_exception_hint;
+    assert shortage_hint = 'bay53_stock_shortage';
+    approval := shortage_detail::jsonb;
+    assert jsonb_array_length(approval) = 2;
+    assert approval @> jsonb_build_array(jsonb_build_object('productId', product_id, 'available', '19', 'required', '30', 'balance', '-11'));
+  end;
+  assert (select count(*) from public.billing_documents) = 5;
+  assert (select quantity from public.billing_stock where billing_stock.product_id = other_product) = 1;
+  inventory := public.billing_count_stock(org, product_id, 18, 5, gen_random_uuid(), 'Updated count');
+  assert inventory.quantity = 18;
+  begin
+    perform public.billing_save_document(org, short_sale_id, short_sale || jsonb_build_object('stockShortageApproval', approval));
+    raise exception 'Posted a sale with an outdated shortage approval';
+  exception when raise_exception then
+    get stacked diagnostics shortage_detail = pg_exception_detail, shortage_hint = pg_exception_hint;
+    assert shortage_hint = 'bay53_stock_shortage';
+    approval := shortage_detail::jsonb;
+    assert approval @> jsonb_build_array(jsonb_build_object('productId', product_id, 'balance', '-12'));
+  end;
+  short_sale := short_sale || jsonb_build_object('stockShortageApproval', approval);
+  sale := public.billing_save_document(org, short_sale_id, short_sale);
+  assert not (sale ? 'stockShortageApproval');
+  assert public.billing_save_document(org, short_sale_id, short_sale) = sale;
+  assert (select quantity from public.billing_stock where billing_stock.product_id = scenario.product_id) = -12;
+  assert (select quantity from public.billing_stock where billing_stock.product_id = other_product) = -2;
+
+  perform public.billing_save_document(org, gen_random_uuid(), sale || jsonb_build_object(
+    'kind', 'invoice', 'status', 'Unpaid', 'sourceId', short_sale_id, 'lines',
+      (select jsonb_agg(item || jsonb_build_object('id', gen_random_uuid(), 'sourceLineId', item->>'id'))
+       from jsonb_array_elements(sale->'lines') item)));
+  assert (select quantity from public.billing_stock where billing_stock.product_id = scenario.product_id) = -12,
+    'Invoicing the sale deducted its stock again';
+  perform public.billing_save_document(org, gen_random_uuid(), purchase || '{"reference":"RESTOCK-1"}');
+  assert (select quantity from public.billing_stock where billing_stock.product_id = scenario.product_id) = -2,
+    'A purchase should partially replenish negative stock';
 end
 $$;
 

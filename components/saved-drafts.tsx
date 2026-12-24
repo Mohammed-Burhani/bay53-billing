@@ -51,7 +51,7 @@ export function DraftShortcut({ onClick }: { onClick: () => void }) {
   </button>;
 }
 
-export function DraftDrawer({ resume }: { resume: (request: EditorRequest) => void }) {
+export function DraftDrawer({ openKeys, resume }: { openKeys: string[]; resume: (request: EditorRequest, title: string) => void }) {
   const drafts = useEditorDrafts();
   const { mutateAsync: removeDraft, isPending } = useRemoveDraft();
   const [confirming, setConfirming] = useState<string | null>(null);
@@ -62,7 +62,7 @@ export function DraftDrawer({ resume }: { resume: (request: EditorRequest) => vo
   useEffect(() => { titleRef.current?.focus(); }, []);
 
   async function discard(key: string) {
-    if (isPending) return;
+    if (isPending || openKeys.includes(key)) return;
     setError("");
     try {
       await removeDraft(key);
@@ -79,22 +79,23 @@ export function DraftDrawer({ resume }: { resume: (request: EditorRequest) => vo
     {drafts.length ? <ul className="saved-drafts">{drafts.map(({ key, doc, updatedAt }) => {
       const title = doc.id ? "Edit " + doc.number : "New " + kinds[doc.kind].name.toLowerCase();
       const description = [doc.party.name, doc.sourceNumber, dateTime.format(updatedAt)].filter(Boolean).join(" · ");
+      const isOpen = openKeys.includes(key);
       const isConfirming = confirming === key;
       return <li className="saved-draft" key={key}>
         <div className="saved-draft-row">
           <button className="saved-draft-resume" type="button" disabled={isPending}
-            onClick={() => resume({ kind: doc.kind, id: doc.id || undefined, sourceId: doc.sourceId, draftKey: key })}>
-            <KindIcon kind={doc.kind} /><span><b>{title}</b><small>{description}</small></span>
+            onClick={() => resume({ kind: doc.kind, id: doc.id || undefined, sourceId: doc.sourceId, draftKey: key }, title)}>
+            <KindIcon kind={doc.kind} /><span><b>{title}</b><small>{description}</small>{isOpen && <small>Open in workspace</small>}</span>
             <ArrowRight size={15} aria-hidden="true" />
           </button>
-          <Button variant="ghost" size="icon" type="button" className="saved-draft-discard" aria-label={`Discard ${title.toLowerCase()}`}
+          {!isOpen && <Button variant="ghost" size="icon" type="button" className="saved-draft-discard" aria-label={`Discard ${title.toLowerCase()}`}
             aria-expanded={isConfirming} title="Discard draft" disabled={isPending} onClick={event => {
               discardTrigger.current = event.currentTarget;
               setError("");
               setConfirming(isConfirming ? null : key);
-            }}><Trash2 size={16} aria-hidden="true" /></Button>
+            }}><Trash2 size={16} aria-hidden="true" /></Button>}
         </div>
-        {isConfirming && <div className="draft-discard-confirmation">
+        {!isOpen && isConfirming && <div className="draft-discard-confirmation">
           <p>Discard this draft? Its unfinished changes will be lost.</p>
           {error && <p className="form-error" role="alert">{error}</p>}
           <div>
