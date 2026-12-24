@@ -3,7 +3,8 @@
 import { createContext, createElement, useContext, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import type { BillingDocument, Company, Party, Product, Workspace } from "./billing";
+import { paise, totals, type BillingDocument, type Company, type Kind, type Party, type Product, type Workspace } from "./billing";
+import { normalizedBillText, type BillImportRequest } from "./bill-review";
 import { BillingConnectionError, isTemporaryFailure } from "./supabase/request";
 
 export type EditorDraft = { key: string; doc: BillingDocument; updatedAt: number };
@@ -11,6 +12,117 @@ export type DocumentListMode = "worklist" | "table";
 export type Organization = { id: string; profile: Company };
 export type Scope = { client: SupabaseClient; organizationId: string; userId: string };
 export type Stock = { product_id: string; unit: string; quantity: number; revision: number };
+export type StockShortage = { productId: string; name: string; unit: string; available: string; required: string; balance: string };
+export type DocumentSave = { doc: BillingDocument; draftKey?: string; stockShortageApproval?: StockShortage[] };
+
+export class StockShortageError extends Error {
+  constructor(readonly shortages: StockShortage[]) {
+    super("Review the stock shortages before posting.");
+  }
+}
+
+export type BillDuplicate = { id: string; number: string; kind: Kind };
+
+export class BillDuplicateError extends Error {
+  constructor(readonly document: BillDuplicate) {
+    super("This printed reference was already recorded as " + document.number + ".");
+  }
+}
+
+export class BillScopeChanged extends Error {
+  constructor() { super("The active billing account or workspace changed."); }
+}
+
+export function verifyBillImport(saved: BillingDocument | null, request: BillImportRequest) {
+  const unverified = "Bay53 could not verify the complete bill. Keep this draft and check its saved result before retrying.";
+  if (!saved) throw new BillingConnectionError(unverified);
+  const { doc, newParty, newProducts } = request;
+  const partyMatches = saved.party?.id === doc.party.id || !!(newParty && saved.party?.id &&
+    normalizedBillText(saved.party.name) === normalizedBillText(newParty.name) && saved.party.gstin === newParty.gstin &&
+    saved.party.state === newParty.state && normalizedBillText(saved.party.address) === normalizedBillText(newParty.address));
+  const linesMatch = Array.isArray(saved.lines) && saved.lines.length === doc.lines.length && saved.lines.every((line, index) => {
+    const reviewed = doc.lines[index];
+    const proposed = newProducts.find(product => product.id === reviewed.productId);
+    const productMatches = line.productId === reviewed.productId || !!(line.productId && proposed &&
+      normalizedBillText(line.sku) === normalizedBillText(proposed.sku));
+    return productMatches && line.id === reviewed.id && line.description === reviewed.description && line.name === reviewed.name &&
+      line.sourceLineId === reviewed.sourceLineId && line.unit === reviewed.unit && line.price === reviewed.price &&
+      line.hsn === reviewed.hsn && line.unitFactor === reviewed.unitFactor &&
+      line.discount === reviewed.discount && line.gst === reviewed.gst && line.quantity === reviewed.quantity;
+  });
+  const adjustments = saved.billImport;
+  const expected = doc.billImport;
+  const chargesMatch = !!adjustments && !!expected && adjustments.roundOff === expected.roundOff &&
+    adjustments.charges.length === expected.charges.length && adjustments.charges.every((charge, index) =>
+      charge.name === expected.charges[index].name && charge.hsn === expected.charges[index].hsn &&
+      charge.amount === expected.charges[index].amount && charge.gst === expected.charges[index].gst);
+  if (saved.id !== doc.id || !saved.number || saved.kind !== doc.kind || saved.reference !== doc.reference ||
+    saved.status !== doc.status || saved.date !== doc.date || saved.due !== doc.due || saved.sourceId !== doc.sourceId || saved.place !== doc.place ||
+    saved.taxMode !== doc.taxMode || saved.paidOn !== doc.paidOn || saved.paymentMode !== doc.paymentMode ||
+    (saved.paymentReference ?? "") !== (doc.paymentReference?.trim() ?? "") || !partyMatches || !linesMatch ||
+    (saved.billingAddress ?? "") !== (doc.billingAddress?.trim() ?? "") ||
+    (saved.shippingAddress ?? "") !== (doc.shippingAddress?.trim() ?? "") ||
+    adjustments?.order !== expected?.order || !chargesMatch ||
+    paise(totals(saved).total) !== paise(totals(doc).total))
+    throw new BillingConnectionError(unverified);
+  return saved;
+}
+
+export function usePostBillImport() {
+  const scope = useScope();
+  const cache = useQueryClient();
+  return async (request: BillImportRequest, active: () => boolean, approval?: StockShortage[], reconcileOnly = false) => {
+    if (!active()) throw new BillScopeChanged();
+    const { data, error } = await scope.client.auth.getUser();
+    if (!active() || (data.user && data.user.id !== scope.userId)) throw new BillScopeChanged();
+    if (error || !data.user) throw new BillingConnectionError("Could not verify your sign-in. Sign in again before checking this bill.");
+    async function reconcile() {
+      const result = checked<BillingDocument | null>(await scope.client.rpc("billing_bill_import_receipt", {
+        p_org: scope.organizationId, p_id: request.doc.id,
+      }));
+      return result ? verifyBillImport(result, request) : null;
+    }
+    function finish(saved: BillingDocument | null) {
+      if (saved) {
+        void cache.invalidateQueries({ queryKey: dataKey(scope) });
+      }
+      return saved;
+    }
+    const previous = await reconcile();
+    if (previous || reconcileOnly) return finish(previous);
+    if (!active()) throw new BillScopeChanged();
+    const result = await scope.client.rpc("billing_import_bill", {
+      p_org: scope.organizationId, p_id: request.doc.id, p_user: scope.userId,
+      p_request: request, p_approval: approval ?? null,
+    });
+    if (result.error?.hint === "bay53_import_duplicate") {
+      const duplicate = JSON.parse(result.error.details) as BillDuplicate;
+      throw new BillDuplicateError(duplicate);
+    }
+    if (result.error?.hint === "bay53_stock_shortage") {
+      const shortages = readStockShortages(result.error.details);
+      if (shortages) throw new StockShortageError(shortages);
+    }
+    if (result.error && isTemporaryFailure(result.status, result.error.code)) {
+      const saved = await reconcile();
+      if (saved) return finish(saved);
+      throw new BillingConnectionError("The save result is uncertain. Check the saved result before retrying this bill.");
+    }
+    return finish(verifyBillImport(checked<BillingDocument>(result), request));
+  };
+}
+
+function readStockShortages(details: string): StockShortage[] | undefined {
+  try {
+    const shortages: unknown = JSON.parse(details);
+    if (Array.isArray(shortages) && shortages.length && shortages.every(item =>
+      item && ["productId", "name", "unit", "available", "required", "balance"].every(key => typeof item[key] === "string"))) {
+      return shortages;
+    }
+  } catch {
+    return undefined;
+  }
+}
 type StockChange = { revision: number; change: number; balance: number; reason: string | null; document: { number: string } | null };
 
 const WorkspaceContext = createContext<Scope | null>(null);
@@ -127,13 +239,18 @@ export function useSaveDocument() {
   const cache = useQueryClient();
   return useMutation({
     scope: writeScope(scope),
-    mutationFn: async ({ doc, draftKey }: { doc: BillingDocument; draftKey?: string }) => {
+    mutationFn: async ({ doc, draftKey, stockShortageApproval }: DocumentSave) => {
       const result = await scope.client.rpc("billing_save_document", {
-        p_org: scope.organizationId, p_id: doc.id || draftKey, p_document: doc,
+        p_org: scope.organizationId, p_id: doc.id || draftKey,
+        p_document: stockShortageApproval ? { ...doc, stockShortageApproval } : doc,
         p_revision: doc.revision ?? null, p_draft_key: draftKey ?? null,
       });
       if (result.error && isTemporaryFailure(result.status, result.error.code)) {
         throw new BillingConnectionError("Bay53 could not confirm the save. Use Retry save to check and finish this same document.");
+      }
+      if (result.error?.hint === "bay53_stock_shortage") {
+        const shortages = readStockShortages(result.error.details);
+        if (shortages) throw new StockShortageError(shortages);
       }
       return checked<BillingDocument>(result);
     },

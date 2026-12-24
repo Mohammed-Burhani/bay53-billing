@@ -3,6 +3,7 @@ import "@fontsource-variable/geist/wght.css";
 import "@fontsource-variable/manrope/wght.css";
 import "./globals.css";
 import "./interaction.css";
+import "./bill-upload.css";
 
 export const metadata: Metadata = {
   title: "Bay53 / Billing Desk",

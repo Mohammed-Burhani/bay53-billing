@@ -1,21 +1,23 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { ArrowRight, Check, ChevronDown, CircleHelp, Link2, MapPin, Plus, Save, TriangleAlert } from "lucide-react";
 import {
-  dateKey, initialStatus, isInward, kinds, lineFromProduct, lineUnitOptions, money, partyRole,
+  chargeLines, dateKey, initialStatus, isInward, kinds, lineFromProduct, lineTotals, lineUnitOptions, money, partyRole,
   recentPartyItems, remainingQuantity, shiftedDate, stateNames, statusOptions, taxRegion, totals, withBillingUnit,
   type BillingDocument, type Kind, type Party, type Product, type Workspace,
 } from "@/lib/billing";
 import { useDirectoryRecord, useDocumentContext, useDocumentPage, useLoadDocument, useLookupQuery, useProductsById, useSupplierDuplicate } from "@/lib/billing-queries";
-import { useEditorDrafts, useRemoveDraft, useSaveMaster, useStoreDraft } from "@/lib/workspace";
+import { StockShortageError, useEditorDrafts, useRemoveDraft, useSaveMaster, useStoreDraft, type BillDuplicate, type DocumentSave, type StockShortage } from "@/lib/workspace";
 import { BillingConnectionError } from "@/lib/supabase/request";
 import { KindIcon } from "./billing-ui";
 import { PartyLookup, SourceLookup } from "./billing-lookup";
 import { StateField } from "./billing-fields";
 import { MasterEditor, type MasterRequest } from "./directory";
 import { EditorLines } from "./editor-lines";
+import { InvoicePaymentFields } from "./invoice-payment";
 import { Button } from "./ui/button";
+import { BillUploadActions } from "./bill-upload";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "./ui/dialog";
 
 export type EditorRequest = { kind: Kind; id?: string; sourceId?: string; draftKey?: string };
@@ -42,6 +44,7 @@ function makeDraft(workspace: Workspace, request: EditorRequest): BillingDocumen
     sourceId: source?.id, sourceNumber: source?.number, notes: "",
     billingAddress: source?.billingAddress ?? source?.party.address,
     shippingAddress: source?.shippingAddress ?? source?.party.shippingAddress,
+    billImport: source && ["quote", "sale"].includes(source.kind) && ["sale", "invoice"].includes(kind) ? source.billImport : undefined,
   };
 }
 
@@ -50,17 +53,20 @@ export function TotalsPanel({ doc }: { doc: BillingDocument }) {
   const interstate = taxRegion(doc) !== doc.place;
   const useUtgst = ["04", "26", "31", "35", "38"].includes(doc.place);
   return <div className="totals-panel"><div><span>Taxable amount</span><b>{money(result.taxable)}</b></div>
+    {chargeLines(doc).map(line => <div key={line.id}><span>{line.name} (included)</span>
+      <b>{money(lineTotals(line, taxRegion(doc), doc.place, doc.taxMode).total)}</b></div>)}
     {interstate ? <div><span>IGST</span><b>{money(result.igst)}</b></div> : <>
       <div><span>CGST</span><b>{money(result.cgst)}</b></div>
       <div><span>{useUtgst ? "UTGST" : "SGST"}</span><b>{money(useUtgst ? result.utgst : result.sgst)}</b></div>
     </>}
+    {!!doc.billImport?.roundOff && <div><span>Round-off</span><b>{money(doc.billImport.roundOff)}</b></div>}
     <div className="grand-total"><span>Grand total</span><strong>{money(result.total)}</strong></div>
   </div>;
 }
 
 type EditorProps = {
-  workspace: Workspace; request: EditorRequest; onSave: (doc: BillingDocument, draftKey: string) => Promise<void>;
-  onCancel: () => void; onOpen: (doc: BillingDocument) => void;
+  workspace: Workspace; request: EditorRequest; active: boolean; onSave: (request: DocumentSave) => Promise<void>;
+  onCancel: () => void; onOpen: (doc: BillDuplicate) => void;
 };
 type QuickRequest = MasterRequest & { lineId?: string };
 
@@ -68,14 +74,14 @@ export function DocumentEditor(props: EditorProps) {
   const id = props.request.id ?? props.request.sourceId;
   const context = useDocumentContext(id);
   if (id && !context.data) {
-    return <header className="dialog-heading"><div><DialogTitle>{context.isPending ? "Loading document" : "Document unavailable"}</DialogTitle>
-      <DialogDescription>{context.error?.message ?? (context.isPending ? "Opening the linked record." : "Check the document reference and workspace.")}</DialogDescription></div></header>;
+    return <header className="dialog-heading"><div><h2>{context.isPending ? "Loading document" : "Document unavailable"}</h2>
+      <p>{context.error?.message ?? (context.isPending ? "Opening the linked record." : "Check the document reference and workspace.")}</p></div></header>;
   }
   const documents = context.data ? [context.data.doc, ...context.data.related] : [];
   return <DocumentEditorForm {...props} workspace={{ ...props.workspace, documents }} />;
 }
 
-function DocumentEditorForm({ workspace, request, onSave, onCancel, onOpen }: EditorProps) {
+function DocumentEditorForm({ workspace, request, active, onSave, onCancel, onOpen }: EditorProps) {
   const drafts = useEditorDrafts();
   const { mutateAsync: storeDraft } = useStoreDraft();
   const { mutateAsync: removeDraft } = useRemoveDraft();
@@ -90,13 +96,15 @@ function DocumentEditorForm({ workspace, request, onSave, onCancel, onOpen }: Ed
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
-  const [unconfirmedSave, setUnconfirmedSave] = useState<BillingDocument | null>(null);
+  const [unconfirmedSave, setUnconfirmedSave] = useState<DocumentSave | null>(null);
+  const [stockReview, setStockReview] = useState<{ request: DocumentSave; shortages: StockShortage[] } | null>(null);
   const [picker, setPicker] = useState<"party" | "source" | null>(null);
   const [catalog, setCatalog] = useState(false);
   const [quickRequest, setQuickRequest] = useState<QuickRequest | null>(null);
   const quickReturn = useRef<HTMLElement | null>(null);
   const quickReturnField = useRef<"item" | "party">("item");
   const form = useRef<HTMLFormElement>(null);
+  const duplicateWarningId = useId();
   const [readingSource, setReadingSource] = useState(false);
   const scheduled = useRef<{ timer: number; draft: { key: string; doc: BillingDocument } } | null>(null);
   const generation = useRef(0);
@@ -122,6 +130,7 @@ function DocumentEditorForm({ workspace, request, onSave, onCancel, onOpen }: Ed
   const savedParty = useDirectoryRecord(isInward(doc.kind) ? "suppliers" : "customers", billAddress ? undefined : doc.party.id).data;
   const savedBillAddress = savedParty && "address" in savedParty ? savedParty.address : "";
   const current = workspace.documents.find(item => item.id === doc.id);
+  const invoicePaymentRequired = current?.status !== "Paid" || !!(current.paymentMode || doc.paymentMode || doc.paymentReference?.trim());
   const changedElsewhere = !unconfirmedSave && !!doc.id && (!current || current.revision !== doc.revision);
   const businessStateChanged = !doc.id && !doc.sourceId && doc.company.state !== workspace.company.state;
   const canQuickAdd = ["quote", "sale", "invoice", "purchase"].includes(doc.kind);
@@ -194,7 +203,7 @@ function DocumentEditorForm({ workspace, request, onSave, onCancel, onOpen }: Ed
       const lineId = quickRequest.lineId;
       field("lines", doc.lines.map(line => {
         if (line.id !== lineId) return line;
-        const next = { ...line, alternateUnits: item.alternateUnits ?? [] };
+        const next = { ...line, description: line.description ?? item.description, alternateUnits: item.alternateUnits ?? [] };
         const selected = lineUnitOptions(next).find(unit => unit.unit === line.unit);
         return selected?.factor === (line.unitFactor ?? 1) ? next : withBillingUnit(next, selected?.unit ?? item.unit);
       }));
@@ -250,7 +259,7 @@ function DocumentEditorForm({ workspace, request, onSave, onCancel, onOpen }: Ed
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError("");
-    if (submittingRef.current || readingSource || quickRequest || (!unconfirmedSave && (duplicate || changedElsewhere || businessStateChanged))) return;
+    if (submittingRef.current || readingSource || quickRequest || stockReview || (!unconfirmedSave && (duplicate || changedElsewhere || businessStateChanged))) return;
     if (!doc.party.id) return setError("Select a " + partyRole(doc.kind) + " before saving.");
     if (doc.due && doc.due < doc.date) return setError("The due date must be on or after the document date.");
     if (source && source.date > doc.date) return setError("The document date must be on or after the linked document date.");
@@ -262,19 +271,30 @@ function DocumentEditorForm({ workspace, request, onSave, onCancel, onOpen }: Ed
     if (doc.kind === "purchase" && !doc.id && doc.status !== "Draft" && doc.status !== "Void" && !doc.reference.trim()) {
       return setError("Enter the supplier bill number in External reference.");
     }
+    const payload = { ...doc, reference: doc.reference.trim(), notes: doc.notes.trim(),
+      lines: doc.lines.map(line => ({ ...line, name: line.name.trim(), hsn: line.hsn.trim(),
+        description: doc.kind === "invoice" ? line.description?.trim() : line.description })) };
+    await persist(unconfirmedSave ?? { doc: payload, draftKey: initial.key });
+  }
+
+  async function persist(request: DocumentSave) {
+    if (submittingRef.current) return;
     cancelScheduledDraft();
     submittingRef.current = true;
     setSubmitting(true);
-    const payload = unconfirmedSave ?? { ...doc, reference: doc.reference.trim(), notes: doc.notes.trim(),
-      lines: doc.lines.map(line => ({ ...line, name: line.name.trim(), hsn: line.hsn.trim() })) };
+    setError("");
+    setStockReview(null);
     try {
-      await onSave(payload, initial.key);
+      await onSave(request);
     } catch (error) {
-      setError(error instanceof Error ? error.message : "Could not save the document.");
-      if (error instanceof BillingConnectionError) setUnconfirmedSave(payload);
-      else {
+      if (error instanceof BillingConnectionError) {
+        setError(error.message);
+        setUnconfirmedSave(request);
+      } else {
         setUnconfirmedSave(null);
         scheduleDraft(doc);
+        if (error instanceof StockShortageError) setStockReview({ request, shortages: error.shortages });
+        else setError(error instanceof Error ? error.message : "Could not save the document.");
       }
     } finally {
       submittingRef.current = false;
@@ -282,12 +302,18 @@ function DocumentEditorForm({ workspace, request, onSave, onCancel, onOpen }: Ed
     }
   }
 
+  function reviewQuantities() {
+    setStockReview(null);
+    setError("Your changes are still in the editor. Adjust quantities or record incoming stock before posting.");
+  }
+
   return (
     <>
       <header className="dialog-heading editor-heading"><KindIcon kind={doc.kind} /><div>
-        <DialogTitle>{request.id ? "Edit " : "New "}{kinds[doc.kind].name.toLowerCase()}</DialogTitle>
-        <DialogDescription>{doc.number || "Number assigned when you click Save"}{source ? " · Linked to " + source.number : " · GST calculated as you type"}</DialogDescription>
-      </div></header>
+        <h2>{request.id ? "Edit " : "New "}{kinds[doc.kind].name.toLowerCase()}</h2>
+        <p>{doc.number || "Number assigned when you click Save"}{source ? " · Linked to " + source.number : " · GST calculated as you type"}</p>
+      </div>{active && !request.id && <BillUploadActions key={doc.kind} kind={doc.kind} company={workspace.company}
+        source={source} onView={onOpen} />}</header>
       <form ref={form} className="editor-form" onSubmit={submit}>
         <fieldset className="editor-body" disabled={submitting || readingSource || !!unconfirmedSave}>
           <div className="editor-main">
@@ -311,13 +337,24 @@ function DocumentEditorForm({ workspace, request, onSave, onCancel, onOpen }: Ed
                 <label className="field">Place of supply{linkedReturn ? <input readOnly value={stateNames[doc.place]} /> : <StateField value={doc.place} onChange={value => field("place", value)} />}</label>
                 <label className="field">Date<input type="date" required value={doc.date} onChange={event => field("date", event.target.value)} /></label>
                 {hasDue && <label className="field">Due / valid until<input type="date" min={doc.date} value={doc.due} onChange={event => field("due", event.target.value)} /></label>}
-                <label className="field">Status<select value={doc.status} onChange={event => field("status", event.target.value as BillingDocument["status"])}>{statusOptions(doc.kind).map(item => <option key={item}>{item}</option>)}</select></label>
-                <label className="field">External reference<input placeholder="PO number, supplier bill…" value={doc.reference} maxLength={60} aria-invalid={!!duplicate} aria-describedby={duplicate ? "duplicate-bill" : undefined} onChange={event => field("reference", event.target.value)} /></label>
+                <label className="field">Status<select value={doc.status} onChange={event => {
+                  const status = event.target.value as BillingDocument["status"];
+                  if (doc.kind === "invoice" && status === "Paid" && current?.status !== "Paid") {
+                    changeDoc({ ...doc, status, paidOn: doc.paidOn ?? dateKey() });
+                  } else field("status", status);
+                }}>{statusOptions(doc.kind).map(item => <option key={item}>{item}</option>)}</select></label>
+                {doc.status === "Paid" && doc.kind === "purchase" && <label className="field">Payment date
+                  <input type="date" value={doc.paidOn ?? ""} min={doc.date} max={dateKey()} onChange={event => field("paidOn", event.target.value || undefined)} />
+                  <small>{current?.status === "Paid" ? "Enter the date the bill was paid for the ledger." : "Leave blank to use today’s date."}</small>
+                </label>}
+                <label className="field">{doc.billImport ? "Printed bill reference" : "External reference"}<input placeholder="PO number, supplier bill…" value={doc.reference} maxLength={60} readOnly={!!doc.billImport} aria-invalid={!!duplicate} aria-describedby={duplicate ? duplicateWarningId : undefined} onChange={event => field("reference", event.target.value)} /></label>
+                {doc.status === "Paid" && doc.kind === "invoice" && <InvoicePaymentFields date={doc.date} payment={doc}
+                  required={invoicePaymentRequired} change={payment => changeDoc({ ...doc, ...payment })} />}
               </div>
               {picker === "party" && <div className="editor-lookup-slot">
                 <PartyLookup role={partyRole(doc.kind)} select={pickParty} close={() => setPicker(null)} add={canQuickAdd ? addParty : undefined} />
               </div>}
-              {duplicate && <div className="editor-warning duplicate-warning" role="status" id="duplicate-bill"><TriangleAlert size={17} /><span>This supplier reference was already recorded this financial year.</span><Button variant="outline" size="sm" type="button" onClick={() => onOpen(duplicate)}>Open {duplicate.number}</Button></div>}
+              {duplicate && <div className="editor-warning duplicate-warning" role="status" id={duplicateWarningId}><TriangleAlert size={17} /><span>This supplier reference was already recorded this financial year.</span><Button variant="outline" size="sm" type="button" onClick={() => onOpen(duplicate)}>Open {duplicate.number}</Button></div>}
             </section>
 
             {doc.party.id && <section className="editor-section editor-addresses">
@@ -362,7 +399,42 @@ function DocumentEditorForm({ workspace, request, onSave, onCancel, onOpen }: Ed
           <Button type="submit" disabled={submitting || !!quickRequest || (!unconfirmedSave && !!(duplicate || changedElsewhere || businessStateChanged))}><Save size={16} /> {submitting ? "Saving…" : unconfirmedSave ? "Retry save" : "Save " + kinds[doc.kind].name.toLowerCase()} <ArrowRight size={16} /></Button>
         </footer>
       </form>
-      <Dialog open={!!quickRequest} onOpenChange={open => { if (!open && !savingMaster) setQuickRequest(null); }}>
+      <Dialog open={active && !!stockReview} onOpenChange={open => { if (!open) reviewQuantities(); }}>
+        <DialogContent className="quick-master-modal stock-review" overlayClassName="quick-master-overlay" onCloseAutoFocus={event => {
+          const saveButton = form.current?.querySelector<HTMLButtonElement>('button[type="submit"]');
+          if (saveButton) {
+            event.preventDefault();
+            saveButton.focus();
+          }
+        }}>
+          {stockReview && <>
+            <header className="dialog-heading">
+              <TriangleAlert size={23} />
+              <div><DialogTitle>Insufficient stock</DialogTitle>
+                <DialogDescription>{stockReview.request.stockShortageApproval
+                  ? "Stock changed since your last review. Check the updated balances."
+                  : "This document will leave the items below with negative stock."}</DialogDescription>
+              </div>
+            </header>
+            <div className="table-scroll stock-review-table">
+              <table className="data-table">
+                <thead><tr><th scope="col">Item</th><th scope="col">On hand</th><th scope="col">Needed</th><th scope="col">After posting</th></tr></thead>
+                <tbody>{stockReview.shortages.map(item => <tr key={item.productId}>
+                  <td>{item.name}</td><td>{item.available} {item.unit}</td><td>{item.required} {item.unit}</td>
+                  <td className="stock-negative">{item.balance} {item.unit}</td>
+                </tr>)}</tbody>
+              </table>
+            </div>
+            <footer className="dialog-footer">
+              <Button type="button" variant="outline" onClick={reviewQuantities}>Review quantities</Button>
+              <Button type="button" onClick={() => void persist({ ...stockReview.request, stockShortageApproval: stockReview.shortages })}>
+                Post {kinds[stockReview.request.doc.kind].name.toLowerCase()} with negative stock
+              </Button>
+            </footer>
+          </>}
+        </DialogContent>
+      </Dialog>
+      <Dialog open={active && !!quickRequest} onOpenChange={open => { if (!open && !savingMaster) setQuickRequest(null); }}>
         <DialogContent className="quick-master-modal" overlayClassName="quick-master-overlay" onCloseAutoFocus={event => {
           const origin = quickReturn.current;
           const target = origin?.isConnected ? origin : form.current?.querySelector<HTMLElement>("[data-quick-return='" + quickReturnField.current + "']");
