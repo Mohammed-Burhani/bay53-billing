@@ -260,7 +260,7 @@ function WorkspaceShell({ workspace, account }: { workspace: Workspace; account:
     focusTab(next.activeId);
   }
 
-  function open(doc: BillingDocument) {
+  function open(doc: Pick<BillingDocument, "id" | "number" | "kind">) {
     showTab(documentTab(returnKinds.includes(doc.kind) ? "returns" : doc.kind, doc.id, doc.number), true);
   }
 
@@ -355,7 +355,7 @@ function WorkspaceShell({ workspace, account }: { workspace: Workspace; account:
   const openDrafts = () => openPicker("drafts");
   const documentActions = { open, edit: editDocument, create: start, changeStatus: changeDocumentStatus, copyLink: (doc: BillingDocument) => void copyLink(doc) };
 
-  function renderPage(page: View) {
+  function renderPage(page: View, active: boolean) {
     if (page === "overview") return <Overview workspace={{ ...workspace, documents: overview.data ?? [] }} go={go} create={start}
       createReturn={() => openPicker("return")} open={open} resumeDrafts={openDrafts}
       activity={{ loading: overview.isPending, error: overview.error?.message, retry: () => void overview.refetch() }} />;
@@ -365,11 +365,11 @@ function WorkspaceShell({ workspace, account }: { workspace: Workspace; account:
     if (page === "customers" || page === "suppliers" || page === "products") {
       return <Directory view={page} edit={(id, name) => editMaster({ view: page, id }, name)} />;
     }
-    return <Documents view={page} savingStatuses={savingStatuses} {...documentActions} />;
+    return <Documents view={page} company={workspace.company} active={active} savingStatuses={savingStatuses} {...documentActions} />;
   }
 
   function renderTab(tab: WorkspaceTab, active: boolean) {
-    if (tab.type === "page") return renderPage(tab.view);
+    if (tab.type === "page") return renderPage(tab.view, active);
     if (tab.type === "document") return <DocumentWindow tab={tab} label={labelTab} workspace={workspace} actions={documentActions}
       savingStatus={savingStatuses.has(tab.documentId) || documentMutation.isPending && documentMutation.variables?.doc.id === tab.documentId} />;
     if (tab.type === "editor") return <DocumentEditor active={active} workspace={workspace} request={tab.request}

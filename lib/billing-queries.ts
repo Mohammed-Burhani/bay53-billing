@@ -4,6 +4,8 @@ import { useEffect, useState } from "react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { addMonths, dateKey, shiftedDate, type BillingDocument, type Kind, type Party, type PartyRole, type Product } from "./billing";
 import { ledgerKinds } from "./ledger";
+import type { BillItem, BillParty } from "./bill-extraction";
+import type { BillDuplicate } from "./workspace";
 import { checked, dataKey, documentKey, useScope, type Scope } from "./workspace";
 
 export type DirectoryType = "customers" | "suppliers" | "products";
@@ -28,9 +30,18 @@ export function useDirectoryPage<T extends Party | Product>(type: DirectoryType,
   const scope = useScope();
   return useQuery({
     queryKey: [...dataKey(scope), "directory", type, query, page, size],
-    queryFn: async ({ signal }) => checked<Page<T>>(await scope.client.rpc("billing_directory_page", {
-      p_org: scope.organizationId, p_type: type, p_query: query, p_offset: page * size, p_limit: size,
-    }).abortSignal(signal)),
+    queryFn: async ({ signal }) => {
+      if (/^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/i.test(query)) {
+        const found = checked<{ data: T } | null>(await scope.client.from(type === "products" ? "billing_products" : "billing_parties")
+          .select("data").eq("organization_id", scope.organizationId).eq("id", query).abortSignal(signal).maybeSingle());
+        const item = found?.data;
+        const rows = item && (!("role" in item) || item.role + "s" === type) ? [item] : [];
+        return { rows, total: rows.length };
+      }
+      return checked<Page<T>>(await scope.client.rpc("billing_directory_page", {
+        p_org: scope.organizationId, p_type: type, p_query: query, p_offset: page * size, p_limit: size,
+      }).abortSignal(signal));
+    },
     enabled, placeholderData: keepPreviousData,
   });
 }
@@ -174,5 +185,23 @@ export function useSupplierDuplicate(partyId: string, date: string, reference: s
       p_org: scope.organizationId, p_party: partyId, p_date: date, p_reference: reference, p_id: id || null,
     }).abortSignal(signal)),
     enabled: enabled && !!partyId && !!date && !!reference,
+  });
+}
+
+export async function readBillCandidates(scope: Scope, role: PartyRole, party: BillParty, items: BillItem[], signal: AbortSignal) {
+  return checked<{ parties: Party[]; products: Product[][] }>(await scope.client.rpc("billing_bill_candidates", {
+    p_org: scope.organizationId, p_role: role, p_party_name: party.name, p_gstin: party.gstin,
+    p_lines: items.map(item => ({ name: item.name, sku: item.sku })),
+  }).abortSignal(signal));
+}
+
+export function useBillImportDuplicate(kind: Kind, partyId: string, date: string, reference: string, id: string, enabled: boolean) {
+  const scope = useScope();
+  return useQuery({
+    queryKey: [...dataKey(scope), "bill-import-duplicate", kind, partyId, date, reference, id],
+    queryFn: async ({ signal }) => checked<BillDuplicate | null>(await scope.client.rpc("billing_bill_import_duplicate", {
+      p_org: scope.organizationId, p_kind: kind, p_party: partyId || null, p_date: date, p_reference: reference, p_id: id,
+    }).abortSignal(signal)),
+    enabled: enabled && !!reference && !!date && (kind !== "purchase" || !!partyId),
   });
 }

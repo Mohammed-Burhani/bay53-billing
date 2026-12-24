@@ -3,12 +3,12 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { ArrowRight, Check, ChevronDown, CircleHelp, Link2, MapPin, Plus, Save, TriangleAlert } from "lucide-react";
 import {
-  dateKey, initialStatus, isInward, kinds, lineFromProduct, lineUnitOptions, money, partyRole,
+  chargeLines, dateKey, initialStatus, isInward, kinds, lineFromProduct, lineTotals, lineUnitOptions, money, partyRole,
   recentPartyItems, remainingQuantity, shiftedDate, stateNames, statusOptions, taxRegion, totals, withBillingUnit,
   type BillingDocument, type Kind, type Party, type Product, type Workspace,
 } from "@/lib/billing";
 import { useDirectoryRecord, useDocumentContext, useDocumentPage, useLoadDocument, useLookupQuery, useProductsById, useSupplierDuplicate } from "@/lib/billing-queries";
-import { StockShortageError, useEditorDrafts, useRemoveDraft, useSaveMaster, useStoreDraft, type DocumentSave, type StockShortage } from "@/lib/workspace";
+import { StockShortageError, useEditorDrafts, useRemoveDraft, useSaveMaster, useStoreDraft, type BillDuplicate, type DocumentSave, type StockShortage } from "@/lib/workspace";
 import { BillingConnectionError } from "@/lib/supabase/request";
 import { KindIcon } from "./billing-ui";
 import { PartyLookup, SourceLookup } from "./billing-lookup";
@@ -17,6 +17,7 @@ import { MasterEditor, type MasterRequest } from "./directory";
 import { EditorLines } from "./editor-lines";
 import { InvoicePaymentFields } from "./invoice-payment";
 import { Button } from "./ui/button";
+import { BillUploadActions } from "./bill-upload";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "./ui/dialog";
 
 export type EditorRequest = { kind: Kind; id?: string; sourceId?: string; draftKey?: string };
@@ -43,6 +44,7 @@ function makeDraft(workspace: Workspace, request: EditorRequest): BillingDocumen
     sourceId: source?.id, sourceNumber: source?.number, notes: "",
     billingAddress: source?.billingAddress ?? source?.party.address,
     shippingAddress: source?.shippingAddress ?? source?.party.shippingAddress,
+    billImport: source && ["quote", "sale"].includes(source.kind) && ["sale", "invoice"].includes(kind) ? source.billImport : undefined,
   };
 }
 
@@ -51,17 +53,20 @@ export function TotalsPanel({ doc }: { doc: BillingDocument }) {
   const interstate = taxRegion(doc) !== doc.place;
   const useUtgst = ["04", "26", "31", "35", "38"].includes(doc.place);
   return <div className="totals-panel"><div><span>Taxable amount</span><b>{money(result.taxable)}</b></div>
+    {chargeLines(doc).map(line => <div key={line.id}><span>{line.name} (included)</span>
+      <b>{money(lineTotals(line, taxRegion(doc), doc.place, doc.taxMode).total)}</b></div>)}
     {interstate ? <div><span>IGST</span><b>{money(result.igst)}</b></div> : <>
       <div><span>CGST</span><b>{money(result.cgst)}</b></div>
       <div><span>{useUtgst ? "UTGST" : "SGST"}</span><b>{money(useUtgst ? result.utgst : result.sgst)}</b></div>
     </>}
+    {!!doc.billImport?.roundOff && <div><span>Round-off</span><b>{money(doc.billImport.roundOff)}</b></div>}
     <div className="grand-total"><span>Grand total</span><strong>{money(result.total)}</strong></div>
   </div>;
 }
 
 type EditorProps = {
   workspace: Workspace; request: EditorRequest; active: boolean; onSave: (request: DocumentSave) => Promise<void>;
-  onCancel: () => void; onOpen: (doc: BillingDocument) => void;
+  onCancel: () => void; onOpen: (doc: BillDuplicate) => void;
 };
 type QuickRequest = MasterRequest & { lineId?: string };
 
@@ -307,7 +312,8 @@ function DocumentEditorForm({ workspace, request, active, onSave, onCancel, onOp
       <header className="dialog-heading editor-heading"><KindIcon kind={doc.kind} /><div>
         <h2>{request.id ? "Edit " : "New "}{kinds[doc.kind].name.toLowerCase()}</h2>
         <p>{doc.number || "Number assigned when you click Save"}{source ? " · Linked to " + source.number : " · GST calculated as you type"}</p>
-      </div></header>
+      </div>{active && !request.id && <BillUploadActions key={doc.kind} kind={doc.kind} company={workspace.company}
+        source={source} onView={onOpen} />}</header>
       <form ref={form} className="editor-form" onSubmit={submit}>
         <fieldset className="editor-body" disabled={submitting || readingSource || !!unconfirmedSave}>
           <div className="editor-main">
@@ -341,7 +347,7 @@ function DocumentEditorForm({ workspace, request, active, onSave, onCancel, onOp
                   <input type="date" value={doc.paidOn ?? ""} min={doc.date} max={dateKey()} onChange={event => field("paidOn", event.target.value || undefined)} />
                   <small>{current?.status === "Paid" ? "Enter the date the bill was paid for the ledger." : "Leave blank to use today’s date."}</small>
                 </label>}
-                <label className="field">External reference<input placeholder="PO number, supplier bill…" value={doc.reference} maxLength={60} aria-invalid={!!duplicate} aria-describedby={duplicate ? duplicateWarningId : undefined} onChange={event => field("reference", event.target.value)} /></label>
+                <label className="field">{doc.billImport ? "Printed bill reference" : "External reference"}<input placeholder="PO number, supplier bill…" value={doc.reference} maxLength={60} readOnly={!!doc.billImport} aria-invalid={!!duplicate} aria-describedby={duplicate ? duplicateWarningId : undefined} onChange={event => field("reference", event.target.value)} /></label>
                 {doc.status === "Paid" && doc.kind === "invoice" && <InvoicePaymentFields date={doc.date} payment={doc}
                   required={invoicePaymentRequired} change={payment => changeDoc({ ...doc, ...payment })} />}
               </div>

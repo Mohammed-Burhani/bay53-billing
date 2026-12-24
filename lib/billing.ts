@@ -29,7 +29,7 @@ export const billingUnits = [
 const unitAliases: Readonly<Record<string, string>> = {
   pc: "pcs", piece: "pcs", pieces: "pcs", nos: "pcs",
   kgs: "kg", kilogram: "kg", kilograms: "kg", grams: "g",
-  litre: "l", litres: "l", liter: "l", liters: "l",
+  litre: "l", litres: "l", liter: "l", liters: "l", ltr: "l", ltrs: "l",
   boxes: "box", packs: "pack", bottles: "bottle", bags: "bag",
 };
 export function billingUnitKey(unit: string) {
@@ -49,12 +49,15 @@ export type Line = {
 export type Company = { name: string; gstin: string; state: string; address: string };
 export const paymentModes = { cash: "Cash", bank: "Bank", cheque: "Cheque", upi: "UPI" } as const;
 export type InvoicePayment = { paidOn?: string; paymentMode?: keyof typeof paymentModes; paymentReference?: string };
+export type BillCharge = { name: string; amount: number; gst: number; hsn: string };
+export type BillImport = { order: string; charges: BillCharge[]; roundOff: number };
 export type BillingDocument = InvoicePayment & {
   id: string; number: string; kind: Kind; party: Party; company: Company; date: string; due: string;
   revision?: number;
   status: Status; place: string; taxMode: "exclusive" | "inclusive"; lines: Line[];
   reference: string; sourceId?: string; sourceNumber?: string; notes: string;
   billingAddress?: string; shippingAddress?: string;
+  billImport?: BillImport;
 };
 export type Workspace = { company: Company; parties: Party[]; products: Product[]; documents: BillingDocument[] };
 
@@ -140,8 +143,8 @@ export function taxRegion(doc: Pick<BillingDocument, "kind" | "company" | "party
 
 export function lineTotals(line: Line, supplyState: string, place: string, taxMode: BillingDocument["taxMode"]) {
   const discounted = Math.round(line.quantity * line.price * (1 - line.discount / 100) * 100 + 1e-7);
-  const taxable = taxMode === "inclusive" ? Math.round(discounted / (1 + line.gst / 100)) : discounted;
-  const tax = taxMode === "inclusive" ? discounted - taxable : Math.round(taxable * line.gst / 100);
+  const taxable = taxMode === "inclusive" ? Math.round(discounted / (1 + line.gst / 100) + 1e-7) : discounted;
+  const tax = taxMode === "inclusive" ? discounted - taxable : Math.round(taxable * line.gst / 100 + 1e-7);
   const local = supplyState === place;
   const central = local ? Math.ceil(tax / 2) : 0;
   return {
@@ -152,15 +155,33 @@ export function lineTotals(line: Line, supplyState: string, place: string, taxMo
   };
 }
 
-export function totals(doc: Pick<BillingDocument, "lines" | "kind" | "company" | "party" | "place" | "taxMode">) {
-  return doc.lines.reduce((sum, line) => {
+export function chargeLines(doc: Pick<BillingDocument, "billImport">): Line[] {
+  return (doc.billImport?.charges ?? []).map((charge, index) => ({
+    id: "charge-" + index, productId: "", name: charge.name, hsn: charge.hsn, unit: "service",
+    quantity: 1, price: charge.amount, gst: charge.gst, discount: 0,
+  }));
+}
+
+export function paise(amount: number) { return Math.round(amount * 100 + 1e-7); }
+
+export function totals(doc: Pick<BillingDocument, "lines" | "kind" | "company" | "party" | "place" | "taxMode" | "billImport">) {
+  return [...doc.lines, ...chargeLines(doc)].reduce((sum, line) => {
     const amount = lineTotals(line, taxRegion(doc), doc.place, doc.taxMode);
     return {
       taxable: sum.taxable + amount.taxable, tax: sum.tax + amount.tax,
       cgst: sum.cgst + amount.cgst, sgst: sum.sgst + amount.sgst, utgst: sum.utgst + amount.utgst,
       igst: sum.igst + amount.igst, total: sum.total + amount.total,
     };
-  }, { taxable: 0, tax: 0, cgst: 0, sgst: 0, utgst: 0, igst: 0, total: 0 });
+  }, { taxable: 0, tax: 0, cgst: 0, sgst: 0, utgst: 0, igst: 0, total: doc.billImport?.roundOff ?? 0 });
+}
+
+export function importedBillNumber(reference: string) {
+  return reference.match(/\/(\d+)$/)?.[1] ?? reference;
+}
+
+export function cashReceipt(doc: BillingDocument) {
+  if (doc.kind !== "invoice" || doc.status !== "Paid" || doc.paymentMode !== "cash" || !doc.paidOn) return;
+  return { number: "CR-" + doc.number, date: doc.paidOn, amount: totals(doc).total };
 }
 
 export function relatedDocuments(doc: BillingDocument, documents: BillingDocument[]) {
