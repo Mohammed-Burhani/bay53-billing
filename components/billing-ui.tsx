@@ -1,6 +1,8 @@
 import { ArrowDownLeft, BadgeIndianRupee, BookOpen, FileMinus2, FilePlus2, FileText, LayoutDashboard, NotebookPen, Package, ReceiptText, RotateCcw, ShoppingBag, Truck, UsersRound } from "lucide-react";
+import Image from "next/image";
 import { useId, useRef, useState } from "react";
 import { dateKey, kinds, statusOptions, type BillingDocument, type Kind, type Status, type Workspace } from "@/lib/billing";
+import bay53Logo from "@/public/bay53-logo.png";
 import { Button } from "./ui/button";
 
 export type View = "overview" | "activity" | Kind | "returns" | "customers" | "suppliers" | "products" | "gst" | "ledger" | "settings";
@@ -28,12 +30,8 @@ export const navigation = [
   { label: "INSIGHTS", items: [{ id: "gst", icon: BadgeIndianRupee }, { id: "ledger", icon: BookOpen }] },
 ] as const;
 
-export function Mark({ className = "" }: { className?: string }) {
-  return <span className={"mark " + className} aria-hidden="true"><i /><i /></span>;
-}
-
 export function Brand() {
-  return <span className="brand"><Mark /><span>bay<span className="brand-numerals">53</span><small>Billing Desk</small></span></span>;
+  return <Image className="brand" src={bay53Logo} alt="Bay53 Billing Desk" sizes="112px" />;
 }
 
 export function KindIcon({ kind }: { kind: Kind }) {
