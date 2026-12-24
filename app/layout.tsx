@@ -8,7 +8,6 @@ import "./bill-upload.css";
 export const metadata: Metadata = {
   title: "Bay53 / Billing Desk",
   description: "Manage quotations, invoices, purchases, and GST from one billing workspace.",
-  icons: { icon: "/bay53.svg" },
   other: { "page-type": "software", "site-kind": "software" },
 };
 

@@ -43,13 +43,7 @@ button, a { -webkit-tap-highlight-color: transparent; }
 .skip-link { position: fixed; z-index: 50; top: 8px; left: 8px; transform: translateY(-160%); padding: 10px 14px; border-radius: 8px; background: var(--lime); color: var(--ink); }
 .skip-link:focus { transform: translateY(0); }
 
-.mark { width: 38px; height: 38px; display: grid; place-content: center; gap: 2px; border-radius: 10px; background: var(--lime); color: #29351d; flex-shrink: 0; }
-.mark i { width: 17px; height: 7px; display: block; transform: translateX(-2px); background: currentColor; clip-path: polygon(0 0, 72% 0, 100% 50%, 72% 100%, 0 100%, 27% 50%); }
-.mark i + i { transform: translateX(3px); }
-.brand { display: inline-flex; text-align: left; align-items: center; gap: 11px; color: #fff; }
-.brand > span + span { font: 800 26px/.85 var(--heading); letter-spacing: -.085em; }
-.brand-numerals { color: var(--lime); }
-.brand small { display: block; margin-top: 7px; font: 470 10px/1 var(--body); letter-spacing: .06em; color: #c0cbb7; }
+.brand { display: block; width: 112px; height: auto; }
 
 .app-shell { --workspace-tabs-height: 51px; min-height: 100vh; display: grid; grid-template-columns: 222px minmax(0, 1fr); grid-template-rows: auto 1fr; }
 .sidebar { position: sticky; top: var(--workspace-tabs-height); height: calc(100dvh - var(--workspace-tabs-height)); display: flex; flex-direction: column; background: #1d271d; color: #d5dfd1; min-width: 0; padding: 0 15px; overflow-y: auto; scrollbar-width: thin; }

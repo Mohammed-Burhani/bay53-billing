@@ -432,17 +432,15 @@
   .login-intro { display: none; }
   .login-main { min-height: 100dvh; padding: 107px 24px 80px; place-items: center; }
   .mobile-brand { position: absolute; display: block; top: 24px; left: 24px; }
-  .mobile-brand .brand, .mobile-brand .brand small { color: #263b21; }
-  .mobile-brand .brand-numerals { color: #517443; }
   .login-form .ui-icon, .demo-hint .ui-small { min-height: 44px; }
 }
 @media (max-width: 455px) {
   .page-heading { align-items: flex-start; flex-direction: column; gap: 9px; margin-bottom: 14px; }
   .page-heading p { margin-top: 6px; }
-  .draft-button-label { display: none; }
-  .draft-discard-confirmation .ui-button { min-height: 44px; }
   .overview-heading .date-chip { padding: 5px 8px; }
   .toolbar-actions .ui-normal { padding-inline: 9px; }
+  .draft-button-label { display: none; }
+  .draft-discard-confirmation .ui-button { min-height: 44px; }
   .quick-panel { padding: 12px; }
   .quick-grid button { min-height: 69px; }
   .quick-grid b { font-size: 10px; overflow-wrap: anywhere; }
