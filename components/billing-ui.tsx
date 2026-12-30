@@ -49,8 +49,8 @@ export function StatusBadge({ status, overdue }: { status: BillingDocument["stat
   return <span className={"status status-" + display.toLowerCase()}><i />{display}</span>;
 }
 
-export function DocumentStatus({ doc, converted, pending, change, today = dateKey() }: {
-  doc: BillingDocument; converted: boolean; pending: boolean; change: (status: Status) => void; today?: string;
+export function DocumentStatus({ doc, converted, pending, change, compact = false, today = dateKey() }: {
+  doc: BillingDocument; converted: boolean; pending: boolean; change: (status: Status) => void; compact?: boolean; today?: string;
 }) {
   const id = useId();
   const control = useRef<HTMLSelectElement>(null);
@@ -61,6 +61,8 @@ export function DocumentStatus({ doc, converted, pending, change, today = dateKe
   const options = statusOptions(doc.kind);
   const selected = selection?.status === doc.status && selection.revision === doc.revision ? selection.value : doc.status;
   const changed = selected !== doc.status;
+  const showOverdue = overdue && !pending && !changed;
+  const statusTone = pending || changed ? "draft" : showOverdue ? "overdue" : doc.status.toLowerCase();
   function apply() {
     if (pending || !changed) return;
     setSelection(null);
@@ -68,10 +70,10 @@ export function DocumentStatus({ doc, converted, pending, change, today = dateKe
     change(selected);
   }
 
-  return <div className="document-status-picker">
-    <label htmlFor={id}>Change status</label>
+  return <div className="document-status-picker" data-compact={compact || undefined}>
+    <label htmlFor={id} className={compact ? "sr-only" : undefined}>Change status</label>
     <select id={id} ref={control} aria-label={"Change status for " + doc.number} aria-describedby={id + "-help"}
-      className={overdue && !pending && !changed ? "status-overdue" : undefined}
+      className={compact ? "status status-" + statusTone : showOverdue ? "status-overdue" : undefined}
       value={pending ? "" : selected} aria-disabled={pending || undefined} aria-busy={pending || undefined}
       onMouseDown={event => { if (pending) event.preventDefault(); }}
       onKeyDown={event => {
