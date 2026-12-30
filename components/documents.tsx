@@ -2,7 +2,7 @@
 
 import { useRef, useState } from "react";
 import { ArrowRight, Check, ChevronRight, Copy, Ellipsis, FileText, Link2, Pencil, Plus, Printer, Search } from "lucide-react";
-import { cashReceipt, classificationLabel, convertedDocuments, dateKey, dateLabel, importedBillNumber, kinds, lineTotals, money, paymentModes, relatedDocuments, returnKinds, stateNames, suggestedActions, taxRegion, totals, type BillingDocument, type Company, type Kind, type Status, type Workspace } from "@/lib/billing";
+import { allKinds, cashReceipt, classificationLabel, convertedDocuments, dateKey, dateLabel, importedBillNumber, isOverdue, kinds, lineTotals, money, paymentModes, registerStatusOptions, relatedDocuments, returnKinds, stateNames, suggestedActions, taxRegion, totals, type BillingDocument, type Company, type Kind, type Status, type Workspace } from "@/lib/billing";
 import { registerPageSize, useDocumentPage, useLookupQuery } from "@/lib/billing-queries";
 import type { BillDuplicate } from "@/lib/workspace";
 import { documentActionName, DocumentStatus, EmptyState, KindIcon, kindIcons, viewNames, type View } from "./billing-ui";
@@ -92,7 +92,7 @@ export function Documents({ view, open, edit, create, changeStatus, copyLink, sa
   const [refreshingStatuses, setRefreshingStatuses] = useState<ReadonlySet<string>>(() => new Set());
   const pendingStatuses = new Set([...refreshingStatuses, ...savingStatuses]);
   const today = dateKey();
-  const kindsInView: Kind[] = view === "activity" ? Object.keys(kinds) as Kind[] : view === "returns" ? returnKind ? [returnKind] : returnKinds : [view as Kind];
+  const kindsInView = view === "activity" ? allKinds : view === "returns" ? returnKind ? [returnKind] : returnKinds : [view as Kind];
   const showKind = kindsInView.length > 1;
   const defaultKind = view === "returns" ? returnKind || undefined : view === "activity" ? undefined : view as Kind;
   const term = useLookupQuery(query);
@@ -141,7 +141,7 @@ export function Documents({ view, open, edit, create, changeStatus, copyLink, sa
       <header className="list-toolbar transaction-toolbar">
         <label className="list-search"><Search size={17} /><input type="search" aria-label="Filter transactions" placeholder="Number, party, reference, or item" value={query} onChange={event => { setQuery(event.target.value); setPage(0); }} /></label>
         <select ref={statusFilter} aria-label="Filter by status" value={status} onChange={event => { setStatus(event.target.value); setPage(0); }}>
-          <option value="">All statuses</option>{["Draft", "Sent", "Accepted", "Unpaid", "Overdue", "Paid", "Completed", "Recorded", "Converted", "Void"].map(item => <option key={item}>{item}</option>)}
+          <option value="">All statuses</option>{registerStatusOptions(kindsInView).map(item => <option key={item}>{item}</option>)}
         </select>
         <span className="result-count">{records.data?.total ?? 0} documents</span>
       </header>
@@ -152,15 +152,16 @@ export function Documents({ view, open, edit, create, changeStatus, copyLink, sa
           <tbody>{rows.map(doc => {
             const pending = pendingStatuses.has(doc.id);
             const converted = convertedDocuments(doc, documents).length > 0;
-            const subtitle = [showKind ? kinds[doc.kind].name : "", doc.reference].filter(Boolean).join(" · ");
+            const overdue = isOverdue(doc, today);
+            const subtitle = [showKind ? kinds[doc.kind].name : "", doc.reference, converted ? "Converted" : ""].filter(Boolean).join(" · ");
             return <tr key={doc.id}>
               <td><button type="button" className="doc-link" onClick={() => open(doc)}>
                 <span><b><span className="sr-only">Open </span>{doc.number}</b>{subtitle && <small>{subtitle}</small>}</span>
               </button></td>
               <td>{doc.party.name}</td>
               <td className="nowrap"><time dateTime={doc.date}>{dateLabel(doc.date)}</time>
-                {doc.due && <small className="register-due">{doc.kind === "quote" ? "Valid until " : "Due "}<time dateTime={doc.due}>{dateLabel(doc.due)}</time></small>}</td>
-              <td><DocumentStatus compact doc={doc} today={today} converted={converted} pending={pending} change={status => void updateStatus(doc, status)} /></td>
+                {doc.due && <small className="register-due" data-overdue={overdue || undefined}>{doc.kind === "quote" ? "Valid until " : overdue ? "Overdue · " : "Due "}<time dateTime={doc.due}>{dateLabel(doc.due)}</time></small>}</td>
+              <td><DocumentStatus compact doc={doc} documents={documents} today={today} pending={pending} change={status => void updateStatus(doc, status)} /></td>
               <td className="amount align-right">{money(totals(doc).total)}</td>
               <td>{active && <DocumentRowMenu doc={doc} documents={documents} pending={pending} open={open} edit={() => edit(doc)}
                 create={kind => create(kind, doc.id)} markPaid={() => void updateStatus(doc, "Paid")} copyLink={() => copyLink(doc)}
@@ -182,6 +183,7 @@ export function DocumentDetail({ doc, workspace, open, edit, create, changeStatu
   const shipAddress = doc.shippingAddress ?? doc.party.shippingAddress;
   const actions = suggestedActions(doc, workspace.documents);
   const converted = convertedDocuments(doc, workspace.documents).length > 0;
+  const overdue = isOverdue(doc);
   const [error, setError] = useState("");
   const [showReceipt, setShowReceipt] = useState(false);
   const receipt = cashReceipt(doc);
@@ -196,8 +198,8 @@ export function DocumentDetail({ doc, workspace, open, edit, create, changeStatu
 
   return <div className="detail-document">
     <header className="dialog-heading detail-heading">
-      <KindIcon kind={doc.kind} /><div><h2>{doc.number}</h2><p>{kinds[doc.kind].name} · {dateLabel(doc.date)}</p></div>
-      <DocumentStatus doc={doc} converted={converted} pending={savingStatus} change={status => void updateStatus(status)} />
+      <KindIcon kind={doc.kind} /><div><h2>{doc.number}</h2><p>{kinds[doc.kind].name} · {dateLabel(doc.date)}{converted && " · Converted"}</p></div>
+      <DocumentStatus doc={doc} documents={workspace.documents} pending={savingStatus} change={status => void updateStatus(status)} />
     </header>
     <div className="detail-tools">
       <Button variant="outline" size="sm" disabled={savingStatus} onClick={edit}><Pencil size={15} /> Edit</Button>
@@ -220,7 +222,7 @@ export function DocumentDetail({ doc, workspace, open, edit, create, changeStatu
         <div><span>{doc.party.role === "supplier" ? "SUPPLIER BILLING ADDRESS" : "BILL TO"}</span><b>{doc.party.name}</b>
           <small className="printed-address">{billAddress || "Billing address pending"}</small><small>{doc.party.gstin ? "GSTIN " + doc.party.gstin : "Unregistered"}</small></div>
         {shipAddress && <div><span>SHIP TO</span><small className="printed-address">{shipAddress}</small></div>}
-        <div><span>PLACE OF SUPPLY</span><b>{stateNames[doc.place]}</b><small>{doc.due ? "Due " + dateLabel(doc.due) : "Dated " + dateLabel(doc.date)}</small></div>
+        <div><span>PLACE OF SUPPLY</span><b>{stateNames[doc.place]}</b><small>{doc.due ? (doc.kind === "quote" ? "Valid until " : overdue ? "Overdue · " : "Due ") + dateLabel(doc.due) : "Dated " + dateLabel(doc.date)}</small></div>
         <div><span>{doc.billImport ? "PRINTED BILL REFERENCE" : "EXTERNAL REFERENCE"}</span><b>{doc.reference || "—"}</b>
           {doc.billImport && <small>Imported number {importedBillNumber(doc.reference)}</small>}
           {doc.billImport?.order && <small>PO / order {doc.billImport.order}</small>}

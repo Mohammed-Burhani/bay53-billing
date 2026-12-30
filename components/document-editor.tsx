@@ -3,8 +3,8 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { ArrowRight, Check, ChevronDown, CircleHelp, Link2, MapPin, Plus, Save, TriangleAlert } from "lucide-react";
 import {
-  chargeLines, dateKey, initialStatus, isInward, kinds, lineFromProduct, lineTotals, lineUnitOptions, money, partyRole,
-  recentPartyItems, remainingQuantity, shiftedDate, stateNames, statusOptions, taxRegion, totals, withBillingUnit,
+  chargeLines, dateKey, documentStatusOptions, initialStatus, isInward, kinds, lineFromProduct, lineTotals, lineUnitOptions, money, partyRole,
+  recentPartyItems, remainingQuantity, shiftedDate, stateNames, taxRegion, totals, withBillingUnit,
   type BillingDocument, type Kind, type Party, type Product, type Workspace,
 } from "@/lib/billing";
 import { useDirectoryRecord, useDocumentContext, useDocumentPage, useLoadDocument, useLookupQuery, useProductsById, useSupplierDuplicate } from "@/lib/billing-queries";
@@ -113,6 +113,7 @@ function DocumentEditorForm({ workspace, request, active, onSave, onCancel, onOp
   const source = sourceContext.data?.doc ?? workspace.documents.find(item => item.id === doc.sourceId);
   const related = sourceContext.data?.related ?? workspace.documents;
   const linkedReturn = !!source && isQuantityReturn(doc.kind);
+  const statuses = documentStatusOptions(doc, workspace.documents);
   const taxLabel = taxRegion(doc) === doc.place ? (["04", "26", "31", "35", "38"].includes(doc.place) ? "CGST + UTGST" : "CGST + SGST") : "IGST";
   const hasDue = ["invoice", "quote", "purchase"].includes(doc.kind);
   const reference = useLookupQuery(doc.reference);
@@ -342,7 +343,8 @@ function DocumentEditorForm({ workspace, request, active, onSave, onCancel, onOp
                   if (doc.kind === "invoice" && status === "Paid" && current?.status !== "Paid") {
                     changeDoc({ ...doc, status, paidOn: doc.paidOn ?? dateKey() });
                   } else field("status", status);
-                }}>{statusOptions(doc.kind).map(item => <option key={item}>{item}</option>)}</select></label>
+                }}>{statuses.map(({ status, disabled }) => <option key={status} disabled={disabled}>{status}</option>)}</select>
+                  {statuses.some(option => option.disabled) && <small>Some statuses are unavailable while linked documents are active.</small>}</label>
                 {doc.status === "Paid" && doc.kind === "purchase" && <label className="field">Payment date
                   <input type="date" value={doc.paidOn ?? ""} min={doc.date} max={dateKey()} onChange={event => field("paidOn", event.target.value || undefined)} />
                   <small>{current?.status === "Paid" ? "Enter the date the bill was paid for the ledger." : "Leave blank to use today’s date."}</small>

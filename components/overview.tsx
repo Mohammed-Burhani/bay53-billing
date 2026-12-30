@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { ArrowDownLeft, ArrowDownRight, ArrowRight, ArrowUpRight, CalendarDays, Check, ChevronRight, Clock3, FileText, NotebookPen, ReceiptText, RotateCcw, WalletCards } from "lucide-react";
-import { billableDocuments, convertedDocuments, dateKey, dateLabel, direction, kinds, money, posted, shiftedDate, totals, wholeMoney, type BillingDocument, type Kind, type Workspace } from "@/lib/billing";
+import { billableDocuments, convertedDocuments, dateKey, dateLabel, direction, isOverdue, kinds, money, posted, shiftedDate, totals, wholeMoney, type BillingDocument, type Kind, type Workspace } from "@/lib/billing";
 import { KindIcon, StatusBadge, type View } from "./billing-ui";
 import { DraftShortcut } from "./saved-drafts";
 import { Button } from "./ui/button";
@@ -69,7 +69,7 @@ export function Overview({ workspace, go, create, createReturn, open, resumeDraf
   const receivables = documents.filter(doc => doc.kind === "invoice" && doc.status === "Unpaid");
   const payables = documents.filter(doc => doc.kind === "purchase" && doc.status === "Unpaid");
   const quotes = documents.filter(doc => doc.kind === "quote" && posted(doc) && !convertedDocuments(doc, documents).length);
-  const overdue = receivables.filter(doc => doc.due && doc.due < today);
+  const overdue = receivables.filter(doc => isOverdue(doc, today));
   const queue = [...overdue, ...quotes].slice(0, 4);
   const recent = [...documents].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 5);
   const stats = [
@@ -121,9 +121,9 @@ export function Overview({ workspace, go, create, createReturn, open, resumeDraf
           <header className="panel-header"><div><h2>Recent activity</h2><p>Latest documents across the workspace</p></div><Button variant="outline" size="sm" onClick={() => go("activity")}>View all <ArrowRight size={14} /></Button></header>
           <div className="table-scroll"><table className="data-table compact-table"><thead><tr><th>Document</th><th>Party</th><th>Status</th><th className="align-right">Amount</th></tr></thead>
             <tbody>{recent.map(doc => <tr key={doc.id}>
-              <td><button className="doc-link" type="button" onClick={() => open(doc)}><KindIcon kind={doc.kind} /><span><b>{doc.number}</b><small>{kinds[doc.kind].name}</small></span></button></td>
+              <td><button className="doc-link" type="button" onClick={() => open(doc)}><KindIcon kind={doc.kind} /><span><b>{doc.number}</b><small>{kinds[doc.kind].name}{convertedDocuments(doc, documents).length > 0 && " · Converted"}{isOverdue(doc, today) && " · Overdue"}</small></span></button></td>
               <td>{doc.party.name}</td>
-              <td><StatusBadge status={convertedDocuments(doc, documents).length ? "Converted" : doc.status} overdue={doc.status === "Unpaid" && !!doc.due && doc.due < today} /></td>
+              <td><StatusBadge status={doc.status} overdue={isOverdue(doc, today)} /></td>
               <td className="align-right amount">{money(totals(doc).total)}</td>
             </tr>)}</tbody></table>
             {recent.length === 0 && <p className="empty-line">New transactions will appear here.</p>}

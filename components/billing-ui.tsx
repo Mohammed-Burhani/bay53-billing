@@ -1,7 +1,7 @@
 import { ArrowDownLeft, BadgeIndianRupee, BookOpen, FileMinus2, FilePlus2, FileText, LayoutDashboard, NotebookPen, Package, ReceiptText, RotateCcw, ShoppingBag, Truck, UsersRound } from "lucide-react";
 import Image from "next/image";
 import { useId, useRef, useState } from "react";
-import { dateKey, kinds, statusOptions, type BillingDocument, type Kind, type Status, type Workspace } from "@/lib/billing";
+import { dateKey, documentStatusOptions, isOverdue, kinds, type BillingDocument, type Kind, type Status, type Workspace } from "@/lib/billing";
 import bay53Logo from "@/public/bay53-logo.png";
 import { Button } from "./ui/button";
 
@@ -44,25 +44,23 @@ export function documentActionName(kind: Kind, from: Kind) {
   return (converts ? "Convert to " : "Create ") + kinds[kind].name.toLowerCase();
 }
 
-export function StatusBadge({ status, overdue }: { status: BillingDocument["status"] | "Converted"; overdue?: boolean }) {
-  const display = overdue ? "Overdue" : status;
-  return <span className={"status status-" + display.toLowerCase()}><i />{display}</span>;
+export function StatusBadge({ status, overdue }: { status: Status; overdue?: boolean }) {
+  return <span className={"status status-" + (overdue ? "overdue" : status.toLowerCase())}><i />{status}</span>;
 }
 
-export function DocumentStatus({ doc, converted, pending, change, compact = false, today = dateKey() }: {
-  doc: BillingDocument; converted: boolean; pending: boolean; change: (status: Status) => void; compact?: boolean; today?: string;
+export function DocumentStatus({ doc, documents, pending, change, compact = false, today = dateKey() }: {
+  doc: BillingDocument; documents: BillingDocument[]; pending: boolean; change: (status: Status) => void; compact?: boolean; today?: string;
 }) {
   const id = useId();
   const control = useRef<HTMLSelectElement>(null);
   const [selection, setSelection] = useState<{ value: Status; status: Status; revision?: number } | null>(null);
-  const overdue = doc.status === "Unpaid" && !!doc.due && doc.due < today;
-  if (converted) return <StatusBadge status="Converted" />;
-
-  const options = statusOptions(doc.kind);
-  const selected = selection?.status === doc.status && selection.revision === doc.revision ? selection.value : doc.status;
+  const options = documentStatusOptions(doc, documents);
+  const selectionAllowed = options.some(option => option.status === selection?.value && !option.disabled);
+  const selected = selection?.status === doc.status && selection.revision === doc.revision && selectionAllowed ? selection.value : doc.status;
   const changed = selected !== doc.status;
-  const showOverdue = overdue && !pending && !changed;
+  const showOverdue = isOverdue(doc, today) && !pending && !changed;
   const statusTone = pending || changed ? "draft" : showOverdue ? "overdue" : doc.status.toLowerCase();
+  const linkedHelp = options.some(option => option.disabled) ? "Some statuses are unavailable while linked documents are active." : undefined;
   function apply() {
     if (pending || !changed) return;
     setSelection(null);
@@ -72,7 +70,7 @@ export function DocumentStatus({ doc, converted, pending, change, compact = fals
 
   return <div className="document-status-picker" data-compact={compact || undefined}>
     <label htmlFor={id} className={compact ? "sr-only" : undefined}>Change status</label>
-    <select id={id} ref={control} aria-label={"Change status for " + doc.number} aria-describedby={id + "-help"}
+    <select id={id} ref={control} aria-label={"Change status for " + doc.number} aria-describedby={id + "-help"} title={linkedHelp}
       className={compact ? "status status-" + statusTone : showOverdue ? "status-overdue" : undefined}
       value={pending ? "" : selected} aria-disabled={pending || undefined} aria-busy={pending || undefined}
       onMouseDown={event => { if (pending) event.preventDefault(); }}
@@ -81,14 +79,14 @@ export function DocumentStatus({ doc, converted, pending, change, compact = fals
         if (event.key === "Escape" && changed) setSelection(null);
       }}
       onChange={event => {
-        const value = options.find(status => status === event.target.value);
-        if (!pending && value) setSelection({ value, status: doc.status, revision: doc.revision });
+        const option = options.find(option => option.status === event.target.value);
+        if (!pending && option && !option.disabled) setSelection({ value: option.status, status: doc.status, revision: doc.revision });
       }}>
       {pending && <option value="">Saving…</option>}
-      {options.map(status => <option key={status} value={status}>{status === "Unpaid" && overdue ? "Overdue" : status}</option>)}
+      {options.map(({ status, disabled }) => <option key={status} value={status} disabled={disabled}>{status}</option>)}
     </select>
     {changed && !pending && <Button type="button" variant="outline" size="sm" aria-label={"Apply " + selected + " to " + doc.number} onClick={apply}>Apply</Button>}
-    <span className="sr-only" id={id + "-help"}>Choose a status, then press Apply.</span>
+    <span className="sr-only" id={id + "-help"}>Choose a status, then press Apply. {linkedHelp}</span>
     {pending && <span className="sr-only" role="status">Saving status for {doc.number}</span>}
   </div>;
 }

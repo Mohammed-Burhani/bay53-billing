@@ -43,6 +43,7 @@
 .register-table .doc-link b { white-space: nowrap; }
 .register-table .doc-link small, .register-due { display: block; color: var(--muted); font-size: 11px; }
 .register-due { margin-top: 2px; }
+.register-due[data-overdue] { color: #915144; }
 .register-menu-trigger { width: 34px; min-height: 34px; border-radius: 7px; color: var(--muted); }
 .register-menu-trigger[data-state="open"] { background: #edf2e7; color: var(--ink); }
 
@@ -63,6 +64,7 @@
 .document-status-picker[data-compact] select { width: auto; min-height: 28px; padding-inline: 8px; border-color: transparent; border-radius: 20px; font-size: 11px; }
 .document-status-picker[data-compact] select:hover:not([aria-disabled="true"]) { border-color: currentColor; }
 .document-status-picker[data-compact] option { background: var(--white); color: var(--ink); }
+.document-status-picker[data-compact] option:disabled { color: GrayText; }
 .document-status-picker select[aria-disabled="true"] { color: var(--muted); background: #f7f9f3; cursor: wait; }
 .document-status-picker .ui-small { min-height: 34px; }
 

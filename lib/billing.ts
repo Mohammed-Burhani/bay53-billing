@@ -114,6 +114,26 @@ export const statusOptions = (kind: Kind): Status[] => {
 };
 export const initialStatus = (kind: Kind) => kind === "quote" ? "Draft" : statusOptions(kind)[1];
 
+export function documentStatusOptions(doc: Pick<BillingDocument, "id" | "kind">, documents: readonly Pick<BillingDocument, "sourceId" | "status">[]) {
+  const hasActiveLinks = documents.some(item => item.sourceId === doc.id && item.status !== "Void");
+  return statusOptions(doc.kind).map(status => ({
+    status,
+    disabled: hasActiveLinks && (status === "Void" || (status === "Draft" && doc.kind !== "quote")),
+  }));
+}
+
+export function registerStatusOptions(documentKinds: readonly Kind[]) {
+  const order = ["Draft", "Sent", "Accepted", "Unpaid", "Overdue", "Paid", "Completed", "Recorded", "Converted", "Void"] as const;
+  const available = new Set<typeof order[number]>(documentKinds.flatMap(statusOptions));
+  if (available.has("Unpaid")) available.add("Overdue");
+  if (documentKinds.some(kind => kind === "quote" || kind === "sale")) available.add("Converted");
+  return order.filter(status => available.has(status));
+}
+
+export function isOverdue(doc: Pick<BillingDocument, "status" | "due">, today = dateKey()) {
+  return doc.status === "Unpaid" && !!doc.due && doc.due < today;
+}
+
 export function lineFromProduct(product: Product, id: string = crypto.randomUUID()): Line {
   return {
     id, productId: product.id, name: product.name, description: product.description, hsn: product.hsn, sku: product.sku, unit: product.unit,

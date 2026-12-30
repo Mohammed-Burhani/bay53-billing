@@ -161,7 +161,7 @@ button.stat-card:hover { border-color: #b4c5a7; transform: translateY(-2px); }
 .nowrap { white-space: nowrap; }
 .status { display: inline-flex; align-items: center; gap: 5px; border-radius: 20px; padding: 3px 7px; background: #f0f2ed; color: #535e4e; font-size: 10px; white-space: nowrap; font-weight: 650; }
 .status i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
-.status-paid, .status-completed, .status-accepted, .status-converted, .status-recorded { background: #edf4e3; color: #446433; }
+.status-paid, .status-completed, .status-accepted, .status-recorded { background: #edf4e3; color: #446433; }
 .status-sent { background: #edf3f6; color: #3a6476; }
 .status-unpaid { background: #fbf1db; color: #785d2c; }
 .status-overdue, .status-void { background: #faede8; color: #915144; }
