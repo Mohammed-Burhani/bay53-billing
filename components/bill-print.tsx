@@ -5,11 +5,16 @@ import { cashReceipt, chargeLines, dateLabel, importedBillNumber, kinds, lineTot
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "./ui/dialog";
 
-export function BillPrintDialog({ doc, receipt, close }: { doc: BillingDocument; receipt?: boolean; close: () => void }) {
+export function BillPrintDialog({ doc, receipt, trigger, close }: {
+  doc: BillingDocument; receipt?: boolean; trigger?: HTMLButtonElement; close: () => void;
+}) {
   const cash = receipt ? cashReceipt(doc) : undefined;
   const amount = totals(doc);
   return <Dialog open onOpenChange={open => { if (!open) close(); }}>
-    <DialogContent className="bill-print-dialog">
+    <DialogContent className="bill-print-dialog" onCloseAutoFocus={trigger ? event => {
+      event.preventDefault();
+      trigger.focus();
+    } : undefined}>
       <header className="dialog-heading bill-print-controls"><div>
         <DialogTitle>{cash ? "Cash receipt" : "Print " + kinds[doc.kind].name.toLowerCase()}</DialogTitle>
         <DialogDescription>Preview the saved record before printing or saving a PDF.</DialogDescription>

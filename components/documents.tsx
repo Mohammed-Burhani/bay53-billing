@@ -1,13 +1,12 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { ArrowRight, Check, ChevronRight, Copy, FileText, Link2, List, Pencil, Plus, Printer, Search, Table2 } from "lucide-react";
+import { ArrowRight, Check, ChevronRight, Copy, FileText, Link2, Pencil, Plus, Printer, Search } from "lucide-react";
 import { cashReceipt, classificationLabel, convertedDocuments, dateKey, dateLabel, importedBillNumber, kinds, lineTotals, money, paymentModes, relatedDocuments, returnKinds, stateNames, suggestedActions, taxRegion, totals, type BillingDocument, type Company, type Kind, type Status, type Workspace } from "@/lib/billing";
 import { registerPageSize, useDocumentPage, useLookupQuery } from "@/lib/billing-queries";
-import { useDocumentListMode, type BillDuplicate } from "@/lib/workspace";
+import type { BillDuplicate } from "@/lib/workspace";
 import { documentActionName, DocumentStatus, EmptyState, KindIcon, viewNames, type View } from "./billing-ui";
 import { TotalsPanel } from "./document-editor";
-import { DocumentWorklist } from "./document-worklist";
 import { Button } from "./ui/button";
 import { Pagination } from "./billing-lookup";
 import { BillUploadActions, PostedBillActions } from "./bill-upload";
@@ -33,12 +32,11 @@ export function Documents({ view, open, edit, create, changeStatus, copyLink, sa
   const [returnKind, setReturnKind] = useState<Kind | "">("");
   const [actionError, setActionError] = useState("");
   const [imports, setImports] = useState<BillingDocument[]>([]);
-  const [print, setPrint] = useState<BillingDocument | null>(null);
+  const [print, setPrint] = useState<{ doc: BillingDocument; receipt?: boolean; trigger?: HTMLButtonElement } | null>(null);
   const statusRequests = useRef(new Set<string>());
   const statusFilter = useRef<HTMLSelectElement>(null);
   const [refreshingStatuses, setRefreshingStatuses] = useState<ReadonlySet<string>>(() => new Set());
   const pendingStatuses = new Set([...refreshingStatuses, ...savingStatuses]);
-  const { mode, setMode, error: listError } = useDocumentListMode();
   const today = dateKey();
   const kindsInView: Kind[] = view === "activity" ? Object.keys(kinds) as Kind[] : view === "returns" ? returnKind ? [returnKind] : returnKinds : [view as Kind];
   const defaultKind = view === "returns" ? returnKind || undefined : view === "activity" ? undefined : view as Kind;
@@ -81,36 +79,45 @@ export function Documents({ view, open, edit, create, changeStatus, copyLink, sa
       {returnKinds.map(kind => <button key={kind} type="button" aria-pressed={returnKind === kind} onClick={() => { setReturnKind(kind); setPage(0); }}>{kinds[kind].plural}</button>)}
     </div>}
     {imports.filter(doc => !defaultKind || doc.kind === defaultKind).map(doc =>
-      <PostedBillActions key={doc.id} doc={doc} view={() => open(doc)} print={() => setPrint(doc)}
+      <PostedBillActions key={doc.id} doc={doc} view={() => open(doc)} print={() => setPrint({ doc })}
         reveal={rows.some(row => row.id === doc.id) ? undefined : () => { setQuery(doc.number); setStatus(""); setPage(0); }} />)}
-    {active && print && <BillPrintDialog doc={print} close={() => setPrint(null)} />}
+    {active && print && <BillPrintDialog {...print} close={() => setPrint(null)} />}
     <section className="panel" aria-busy={busy}>
       <header className="list-toolbar transaction-toolbar">
         <label className="list-search"><Search size={17} /><input type="search" aria-label="Filter transactions" placeholder="Number, party, reference, or item" value={query} onChange={event => { setQuery(event.target.value); setPage(0); }} /></label>
         <select ref={statusFilter} aria-label="Filter by status" value={status} onChange={event => { setStatus(event.target.value); setPage(0); }}>
           <option value="">All statuses</option>{["Draft", "Sent", "Accepted", "Unpaid", "Overdue", "Paid", "Completed", "Recorded", "Converted", "Void"].map(item => <option key={item}>{item}</option>)}
         </select>
-        <div className="document-view-controls">
-          <span className="result-count">{records.data?.total ?? 0} documents</span>
-          <div className="document-view-switch" role="group" aria-label="Document view">
-            <Button variant="ghost" size="sm" type="button" aria-pressed={mode === "worklist"} onClick={() => setMode("worklist")}><List size={15} /> Worklist</Button>
-            <Button variant="ghost" size="sm" type="button" aria-pressed={mode === "table"} onClick={() => setMode("table")}><Table2 size={15} /> Table</Button>
-          </div>
-        </div>
+        <span className="result-count">{records.data?.total ?? 0} documents</span>
       </header>
-      {actionError && <p className="worklist-error form-error" role="alert">{actionError}</p>}
-      {listError && <p className="worklist-error form-error" role="alert">Could not save the selected view. Try again.</p>}
+      {actionError && <p className="register-error form-error" role="alert">{actionError}</p>}
       {records.isError ? <p className="empty-line form-error" role="alert">{records.error.message}</p> : records.isPending ? <p className="empty-line">Loading transactions…</p> :
-        rows.length ? mode === "worklist" ? <DocumentWorklist rows={rows} documents={documents} today={today} pendingStatuses={pendingStatuses}
-        actions={{ open, edit, createFrom: create, changeStatus: updateStatus, copyLink }} /> : <div className="table-scroll"><table className="data-table">
-        <thead><tr><th>Document</th><th>Party</th><th>Date</th><th>Status</th><th className="align-right">Amount</th><th><span className="sr-only">Actions</span></th></tr></thead>
-        <tbody>{rows.map(doc => <tr key={doc.id}>
-          <td><button type="button" className="doc-link" onClick={() => open(doc)}><KindIcon kind={doc.kind} /><span><b>{doc.number}</b><small>{kinds[doc.kind].name}{doc.reference ? " · " + doc.reference : ""}</small></span></button></td>
-          <td>{doc.party.name}</td><td className="nowrap">{dateLabel(doc.date)}</td><td><DocumentStatus doc={doc} today={today}
-            converted={convertedDocuments(doc, documents).length > 0} pending={pendingStatuses.has(doc.id)} change={status => void updateStatus(doc, status)} /></td>
-          <td className="amount align-right">{money(totals(doc).total)}</td>
-          <td><Button variant="ghost" size="icon" aria-label={"Open " + doc.number} onClick={() => open(doc)}><ChevronRight size={17} /></Button></td>
-        </tr>)}</tbody></table></div> : <EmptyState title={query || status || page ? "No matching documents" : "No documents here yet"} text={query || status || page ? "Try a different search or page." : "Add a document to start building this register."} action={query || status || page ? <Button variant="outline" onClick={() => { setQuery(""); setStatus(""); setPage(0); }}>Clear filters</Button> : <Button variant="outline" onClick={() => create(defaultKind)}><Plus size={16} /> Create document</Button>} />}
+        rows.length ? <div className="table-scroll" role="region" aria-label={viewNames[view] + " table"} tabIndex={0}><table className="data-table register-table">
+          <thead><tr><th>Document</th><th>Party</th><th>Date</th><th>Status</th><th className="align-right">Amount</th><th>Actions</th></tr></thead>
+          <tbody>{rows.map(doc => {
+            const pending = pendingStatuses.has(doc.id);
+            const converted = convertedDocuments(doc, documents)[0];
+            const linked = relatedDocuments(doc, documents).filter(item => item.id !== converted?.id).slice(0, 2);
+            const actions = suggestedActions(doc, documents);
+            return <tr key={doc.id}>
+              <td><button type="button" className="doc-link" aria-label={"Open " + doc.number} onClick={() => open(doc)}><KindIcon kind={doc.kind} /><span><b>{doc.number}</b><small>{kinds[doc.kind].name}{doc.reference ? " · " + doc.reference : ""}</small></span></button></td>
+              <td>{doc.party.name}</td>
+              <td className="nowrap"><time dateTime={doc.date}>{dateLabel(doc.date)}</time>
+                {doc.due && <small className="register-due">{doc.kind === "quote" ? "Valid until " : "Due "}<time dateTime={doc.due}>{dateLabel(doc.due)}</time></small>}</td>
+              <td><DocumentStatus doc={doc} today={today} converted={!!converted} pending={pending} change={status => void updateStatus(doc, status)} /></td>
+              <td className="amount align-right">{money(totals(doc).total)}</td>
+              <td><div className="register-actions" role="group" aria-label={"Actions for " + doc.number}>
+                {doc.status === "Unpaid" && <Button type="button" variant="accent" size="sm" disabled={pending} onClick={() => void updateStatus(doc, "Paid")}><Check size={15} /> Mark paid</Button>}
+                <Button type="button" variant="outline" size="sm" disabled={pending} onClick={() => edit(doc)}><Pencil size={14} /> Edit</Button>
+                <Button type="button" variant="outline" size="sm" onClick={event => setPrint({ doc, trigger: event.currentTarget })}><Printer size={14} /> Print / PDF</Button>
+                <Button type="button" variant="outline" size="sm" onClick={() => copyLink(doc)}><Copy size={14} /> Copy link</Button>
+                {actions.map(kind => <Button key={kind} type="button" variant={kind === "invoice" ? "accent" : "outline"} size="sm" disabled={pending} onClick={() => create(kind, doc.id)}>{documentActionName(kind, doc.kind)}</Button>)}
+                {cashReceipt(doc) && <Button type="button" variant="outline" size="sm" onClick={event => setPrint({ doc, receipt: true, trigger: event.currentTarget })}><Printer size={14} /> Cash receipt</Button>}
+                {converted && <Button type="button" variant="outline" size="sm" onClick={() => open(converted)}><Link2 size={14} /> {converted.number}</Button>}
+                {linked.map(item => <Button key={item.id} type="button" variant="outline" size="sm" onClick={() => open(item)}><Link2 size={14} /> {item.number}</Button>)}
+              </div></td>
+            </tr>;
+          })}</tbody></table></div> : <EmptyState title={query || status || page ? "No matching documents" : "No documents here yet"} text={query || status || page ? "Try a different search or page." : "Add a document to start building this register."} action={query || status || page ? <Button variant="outline" onClick={() => { setQuery(""); setStatus(""); setPage(0); }}>Clear filters</Button> : <Button variant="outline" onClick={() => create(defaultKind)}><Plus size={16} /> Create document</Button>} />}
       <Pagination page={page} total={records.data?.total ?? 0} size={registerPageSize} setPage={setPage} busy={busy} />
     </section>
   </div>;

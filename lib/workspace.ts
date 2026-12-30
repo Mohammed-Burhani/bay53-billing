@@ -8,7 +8,6 @@ import { normalizedBillText, type BillImportRequest } from "./bill-review";
 import { BillingConnectionError, isTemporaryFailure } from "./supabase/request";
 
 export type EditorDraft = { key: string; doc: BillingDocument; updatedAt: number };
-export type DocumentListMode = "worklist" | "table";
 export type Organization = { id: string; profile: Company };
 export type Scope = { client: SupabaseClient; organizationId: string; userId: string };
 export type Stock = { product_id: string; unit: string; quantity: number; revision: number };
@@ -141,7 +140,6 @@ export const dataKey = (scope: Scope) => ["billing", scope.userId, scope.organiz
 const workspaceKey = (scope: Scope) => [...dataKey(scope), "workspace"] as const;
 export const documentKey = (scope: Scope, id?: string) => [...dataKey(scope), "document", id] as const;
 const draftsKey = (scope: Scope) => ["billing", scope.userId, scope.organizationId, "drafts"] as const;
-const layoutKey = (scope: Scope) => ["billing", scope.userId, scope.organizationId, "list-view"] as const;
 const writeScope = (scope: Scope) => ({ id: "billing:" + scope.userId + ":" + scope.organizationId });
 
 export function checked<T>(result: { data: T | null; status?: number; error: { message: string; code?: string } | null }): T {
@@ -338,31 +336,4 @@ export function useSaveCompany() {
       cache.invalidateQueries({ queryKey: orgKey(scope.userId) }),
     ]),
   });
-}
-
-export function useDocumentListMode() {
-  const scope = useScope();
-  const cache = useQueryClient();
-  const preference = useQuery({
-    queryKey: layoutKey(scope),
-    queryFn: async ({ signal }): Promise<DocumentListMode> => {
-      const row = checked<{ document_list: DocumentListMode } | null>(await scope.client.from("billing_preferences").select("document_list")
-        .eq("organization_id", scope.organizationId).eq("user_id", scope.userId).abortSignal(signal).maybeSingle());
-      return row?.document_list ?? "worklist";
-    },
-  });
-  const update = useMutation({
-    scope: { id: "layout:" + scope.userId + ":" + scope.organizationId },
-    mutationFn: async (mode: DocumentListMode) => {
-      checked(await scope.client.from("billing_preferences").upsert({
-        organization_id: scope.organizationId, user_id: scope.userId, document_list: mode,
-      }, { onConflict: "organization_id,user_id" }));
-    },
-    onMutate: async (mode) => {
-      await cache.cancelQueries({ queryKey: layoutKey(scope) });
-      cache.setQueryData(layoutKey(scope), mode);
-    },
-    onError: () => cache.invalidateQueries({ queryKey: layoutKey(scope) }),
-  });
-  return { mode: preference.data ?? "worklist", setMode: update.mutate, error: update.error };
 }
